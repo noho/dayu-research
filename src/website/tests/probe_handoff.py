@@ -113,9 +113,40 @@ def run(page, broker, plan_path, seed, output, check):
         page.get_by_role('columnheader', name='提交时间').wait_for()
         check('protocol_' + key + '_explicit_input_preserved', broker.submitted[-1]['prompt'] == user and broker.submitted[-1]['protocol'] == key)
     original = next(item for item in broker.submitted if item['protocol'] == 'transcript_timeline')
-    broker.jobs = [{'id': original['id'], 'payload': original, 'status': 'finished', 'created': '2026-11-09T19:00:00+08:00'}]
-    page.locator('#refresh').click()
-    page.get_by_role('button', name='查看', exact=True).click()
+    detail = page.locator('#job-content')
+    close = page.locator('#job-dialog [data-close]')
+    def open_job(payload, status, result):
+        broker.jobs = [{'id': payload['id'], 'payload': payload, 'status': status, 'result': result,
+                        'created': '2026-11-09T19:00:00+08:00'}]
+        page.locator('#refresh').click()
+        page.get_by_role('button', name='查看', exact=True).click()
+
+    schedule = {'id': 'synthetic', 'action': 'schedule', 'operation': 'update', 'task': '示例', 'definition': '合成任务'}
+    for status, field, text in [('submitted', 'message', '已投递，等待原调度回执'), ('applied', 'summary', '已完成维护')]:
+        open_job(schedule, status, {field: text})
+        check('schedule_' + field, text in detail.inner_text())
+        close.click()
+    open_job(original, 'finished', {'runner': {'final_answer': '旧答复'}})
+    check('legacy_answer', '旧答复' in detail.inner_text() and 'undefined' not in detail.inner_text())
+    close.click()
+    reply = page.locator('#job-content > pre')
+    open_job(original, 'failed', {'error': '终态未确认；缺少有效答复', 'exit_code': 0,
+                                  'runner': {'runtime_exit_code': 0, 'terminal': None, 'final_answer': ' \t\n'}})
+    for width in (1440, 390):
+        page.set_viewport_size({'width': width, 'height': 844})
+        check(f'blank_answer_{width}', '终态未确认；缺少有效答复' in detail.inner_text() and reply.count() == 0)
+    close.click()
+    answer = '  <b>部分答复</b>\n'
+    open_job(original, 'failed', {'error': '原生退出码 7；终态未完成（turn.failed）', 'exit_code': 0,
+                                  'runner': {'runtime_exit_code': 7, 'terminal': 'turn.failed', 'final_answer': answer}})
+    for width in (390, 1440):
+        page.set_viewport_size({'width': width, 'height': 844})
+        text = detail.inner_text()
+        check(f'failed_answer_{width}', 'turn.failed' in text and reply.is_visible() and reply.text_content() == answer)
+        check(f'exit_codes_{width}', '外层退出码：0' in text and '原生退出码：7' in text)
+        check(f'failed_actions_{width}', detail.get_by_role('button', name='补充 / 继续').is_visible() and
+              detail.locator('#job-log-actions button').count() == 4)
+    page.set_viewport_size({'width': 1440, 'height': 1000})
     page.get_by_role('button', name='补充 / 继续', exact=True).click()
     check('continuation_guides_use_parent_inputs', '沿用原任务已核定的范围、信息截止和时区' in dialog.inner_text() and dialog.locator('#run-protocol-note').is_hidden())
     check('continuation_preserves_protocol', dialog.locator('select').is_disabled() and dialog.locator('select').input_value() == 'transcript_timeline')

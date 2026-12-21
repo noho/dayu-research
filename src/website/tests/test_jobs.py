@@ -11,6 +11,10 @@ from src.website.scheduler_bridge import Bridge
 from src.website.tests.helpers import fixture
 
 
+REPORT = {'schema_version': 2, 'source': 'subagent_report', 'runtime_exit_code': 0,
+          'terminal': 'turn.completed', 'final_answer': '合成结果'}
+
+
 class JobTests(unittest.TestCase):
     def setUp(self):
         self.temp,self.settings=fixture();self.addCleanup(self.temp.cleanup)
@@ -33,19 +37,58 @@ class JobTests(unittest.TestCase):
         def process(argv,**kwargs):
             self.assertEqual(argv[0],'/fixed/codex-agent-run');self.assertIn('--full-access',argv);self.assertIn('--no-persist',argv)
             self.assertEqual(argv[argv.index('--cwd')+1],str(self.settings.root));self.assertNotIn('shell',kwargs)
-            kwargs['stdout'].write(json.dumps({'schema_version':2,'source':'subagent_report','runtime_exit_code':7,'final_answer':'实际失败'}).encode())
+            kwargs['stdout'].write(json.dumps(dict(REPORT, runtime_exit_code=7, final_answer='实际失败')).encode())
             return type('Result',(),{'returncode':7})()
         with patch('src.website.jobs.subprocess.run',side_effect=process):self.jobs.run_one()
         result=self.jobs.get(payload['id']);self.assertEqual(result['status'],'failed');self.assertEqual(result['result']['exit_code'],7)
         self.assertEqual(len(self.jobs.list()),1)
 
-    def test_zero_exit_is_runtime_finished_not_business_approved(self):
-        payload=self.payload();self.jobs.submit(payload)
-        def process(argv,**kwargs):
-            kwargs['stdout'].write(json.dumps({'schema_version':2,'source':'subagent_report','runtime_exit_code':0,'final_answer':'缺少输入，未下载'}).encode())
-            return type('Result',(),{'returncode':0})()
-        with patch('src.website.jobs.subprocess.run',side_effect=process):self.jobs.run_one()
-        row=self.jobs.get(payload['id']);self.assertEqual(row['status'],'finished');self.assertIn('缺少输入',row['result']['runner']['final_answer'])
+    def run_report(self, report, exit_code=0):
+        payload = self.payload()
+        self.jobs.submit(payload)
+        def process(argv, **kwargs):
+            kwargs['stdout'].write(json.dumps(report).encode())
+            return type('Result', (), {'returncode': exit_code})()
+        with patch('src.website.jobs.subprocess.run', side_effect=process):
+            self.assertTrue(self.jobs.run_one())
+        row = self.jobs.get(payload['id'])
+        self.assertIn(row, self.jobs.list())
+        return row
+
+    def test_completed_turn_is_runtime_finished_not_business_approved(self):
+        report = dict(REPORT, final_answer='  缺少输入，未下载\n', diagnostics=['普通警告'])
+        row = self.run_report(report)
+        self.assertEqual(row['status'], 'finished')
+        self.assertEqual(row['result']['runner'], report)
+        self.assertNotIn('error', row['result'])
+
+    def test_incomplete_runner_reports_fail_with_reasons(self):
+        missing_terminal, missing_answer = REPORT.copy(), REPORT.copy()
+        del missing_terminal['terminal']
+        del missing_answer['final_answer']
+        for code, report, reasons in (
+            (0, dict(REPORT, terminal=None, final_answer=None), ('终态未确认', '缺少有效答复')),
+            (0, missing_terminal, ('终态未确认',)),
+            (0, dict(REPORT, terminal=None), ('终态未确认',)),
+            (0, dict(REPORT, terminal='turn.failed'), ('turn.failed',)),
+            (0, dict(REPORT, terminal='turn.unknown'), ('终态未完成',)),
+            (0, missing_answer, ('缺少有效答复',)),
+            (0, dict(REPORT, final_answer=None), ('缺少有效答复',)),
+            (0, dict(REPORT, final_answer=''), ('缺少有效答复',)),
+            (0, dict(REPORT, final_answer=' \t\n'), ('缺少有效答复',)),
+            (5, REPORT, ('外层退出码 5',)),
+            (0, dict(REPORT, runtime_exit_code=7), ('原生退出码 7',)),
+            (5, dict(REPORT, runtime_exit_code=7, terminal='turn.failed', final_answer=' '),
+             ('外层退出码 5', '原生退出码 7', 'turn.failed', '缺少有效答复')),
+        ):
+            with self.subTest(exit_code=code, report=report):
+                row = self.run_report(report, code)
+                self.assertEqual(row['status'], 'failed')
+                result = row['result']
+                self.assertEqual(result['exit_code'], code)
+                self.assertEqual(result['runner'], report)
+                for reason in reasons:
+                    self.assertIn(reason, result.get('error', ''))
 
     def test_runner_receives_protocol_prefix_before_unchanged_user_input(self):
         self.settings.data['execution']['protocols']['download']['path']='handbook/custom-download.md'
@@ -61,7 +104,7 @@ class JobTests(unittest.TestCase):
                     prefix='阅读并执行 '+protocol+' 协议，严格遵循 AGENTS.md。\n'
                     self.assertIn('用户任务：\n'+prefix+user_input,prompt)
                     self.assertEqual(prompt.count(prefix),1)
-                    kwargs['stdout'].write(json.dumps({'schema_version':2,'source':'subagent_report','runtime_exit_code':0,'final_answer':'合成核对完成'}).encode())
+                    kwargs['stdout'].write(json.dumps(REPORT).encode())
                     return type('Result',(),{'returncode':0})()
                 with patch('src.website.jobs.subprocess.run',side_effect=process):
                     self.jobs.run_one()
@@ -108,7 +151,7 @@ class JobTests(unittest.TestCase):
                     self.assertEqual(versions['protocol'],entry)
                     self.assertEqual(versions['protocol_sha256'],hashlib.sha256(original.encode()).hexdigest())
                     self.assertEqual(json.loads((directory/'input.json').read_text())['prompt'],user)
-                    kwargs['stdout'].write(json.dumps({'schema_version':2,'source':'subagent_report','runtime_exit_code':0,'final_answer':'合成结果'}).encode())
+                    kwargs['stdout'].write(json.dumps(REPORT).encode())
                     return type('Result',(),{'returncode':0})()
                 with patch('src.website.jobs.subprocess.run',side_effect=process):
                     self.jobs.run_one()
@@ -120,7 +163,7 @@ class JobTests(unittest.TestCase):
         prompts=[]
         def process(argv,**kwargs):
             prompts.append(Path(argv[argv.index('--prompt-file')+1]).read_text())
-            kwargs['stdout'].write(json.dumps({'schema_version':2,'source':'subagent_report','runtime_exit_code':0,'final_answer':'已核定期间2020Q1至2025Q4；截止2026-01-01；Asia/Shanghai'}).encode())
+            kwargs['stdout'].write(json.dumps(dict(REPORT, final_answer='已核定期间2020Q1至2025Q4；截止2026-01-01；Asia/Shanghai')).encode())
             return type('Result',(),{'returncode':0})()
         with patch('src.website.jobs.subprocess.run',side_effect=process):
             self.jobs.run_one()
@@ -303,21 +346,28 @@ class JobTests(unittest.TestCase):
         self.assertEqual(result['status'],'failed');self.assertEqual(result['result']['exit_code'],17)
         self.assertEqual(self.jobs.log(payload['id'],'stdout',0)['text'],'not JSON')
 
-    def test_followup_reuses_same_task_context_without_persistent_session(self):
-        payload=self.payload();self.jobs.submit(payload);self.jobs.update(payload['id'],'finished',{})
-        followup=dict(self.payload(),parent_id=payload['id'],prompt='用户补充本任务范围')
+    def test_failed_turn_keeps_logs_and_allows_only_manual_followup(self):
+        report = dict(REPORT, terminal='turn.failed', final_answer='  部分答复\n', diagnostics=['诊断'])
+        row = self.run_report(report)
+        self.assertEqual(row['status'], 'failed')
+        self.assertEqual(row['result']['runner'], report)
+        self.assertEqual(self.jobs.log(row['id'], 'stdout', 0)['text'], json.dumps(report))
+        self.assertEqual(self.jobs.submit(row['payload']), row)
+        with patch('src.website.jobs.subprocess.run') as runner:
+            self.assertFalse(self.jobs.run_one())
+            runner.assert_not_called()
+        followup = dict(self.payload(), parent_id=row['id'], prompt='用户补充本任务范围')
         self.jobs.submit(followup)
-        self.assertEqual(self.jobs.get(followup['id'])['payload']['parent_id'],payload['id'])
+        self.assertEqual(self.jobs.get(followup['id'])['payload']['parent_id'], row['id'])
         with self.assertRaises(ValueError):self.jobs.submit(dict(self.payload(),parent_id=str(uuid.uuid4())))
 
-    def test_invalid_final_answer_is_not_treated_as_successful_runtime(self):
-        payload=self.payload();self.jobs.submit(payload)
-        def process(argv,**kwargs):
-            kwargs['stdout'].write(json.dumps({'schema_version':2,'source':'subagent_report','runtime_exit_code':0,'final_answer':{'invalid':'object'}}).encode())
-            return type('Result',(),{'returncode':0})()
-        with patch('src.website.jobs.subprocess.run',side_effect=process):self.jobs.run_one()
-        result=self.jobs.get(payload['id'])
-        self.assertEqual(result['status'],'failed');self.assertEqual(result['result']['exit_code'],0)
+    def test_invalid_runner_types_are_rejected_before_completion_check(self):
+        for report in (dict(REPORT, final_answer={'invalid': 'object'}), dict(REPORT, runtime_exit_code=False)):
+            with self.subTest(report=report):
+                row = self.run_report(report)
+                self.assertEqual(row['status'], 'failed')
+                self.assertEqual(row['result']['exit_code'], 0)
+                self.assertIn('类型无效', row['result']['error'])
 
     def test_invalid_fields_and_stale_task_version_are_rejected(self):
         with self.assertRaises(ValueError):self.jobs.submit(dict(self.payload(),cwd='/'))

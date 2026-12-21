@@ -281,8 +281,22 @@ class Jobs:
         except ValueError as error:
             self.update(payload['id'], 'failed', {**record, 'error': str(error) + '；请查看原始日志'})
             return
-        self.update(payload['id'], 'finished' if result.returncode == 0 and summary['runtime_exit_code'] == 0 else 'failed',
-                    {**record, 'runner': summary})
+        record['runner'] = summary
+        errors = []
+        if result.returncode != 0:
+            errors.append(f'外层退出码 {result.returncode}')
+        if summary['runtime_exit_code'] != 0:
+            errors.append(f'原生退出码 {summary["runtime_exit_code"]}')
+        terminal = summary.get('terminal')
+        if terminal is None:
+            errors.append('终态未确认')
+        elif terminal != 'turn.completed':
+            errors.append(f'终态未完成（{terminal}）')
+        if not (summary.get('final_answer') or '').strip():
+            errors.append('缺少有效答复')
+        if errors:
+            record['error'] = '；'.join(errors)
+        self.update(payload['id'], 'failed' if errors else 'finished', record)
 
     def dispatch(self, payload, directory, started):
         # A pre-upgrade queued request has no evidence of whole-task consent.

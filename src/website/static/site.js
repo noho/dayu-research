@@ -403,7 +403,32 @@ if ($('#content')) {
     const scope=payload.scope==='whole'?'按任务定义执行整项':payload.scope||'旧请求未记录范围，请核对原授权';
     return '立即执行：'+payload.task+'\n本次执行范围：'+scope;
   }
-  function showJob(job){currentJob=job;const n=$('#job-content');n.replaceChildren(el('p',jobState(job)));if(job.payload.operation==='run')n.append(el('p','“手动请求已受理”表示原调度已登记请求。实际执行进度和结果请查原调度记录。','meta'));if(job.receipt_error)n.append(el('p',job.receipt_error,'error'));const result=job.result;if(result){const final=result.runner?.final_answer??result.summary??result.error??result.message;if(final)n.append(el('pre',final));if(result.exit_code!==undefined)n.append(el('p','实际退出码：'+result.exit_code+' · 耗时：'+Math.round(result.elapsed_seconds??0)+'秒','meta'));}if(job.payload.activities)n.append(el('pre',job.payload.activities.map(activityLabel).join('\n')));const prompt=el('details');prompt.append(el('summary','本次输入'),el('pre',job.payload.prompt??job.payload.definition??manualInput(job.payload)));n.append(prompt);if(job.status==='interrupted')n.append(button('确认原执行已结束',async()=>{if(!confirm('请先核对原执行进程已经结束，且已记录其实际副作用。确认后才恢复后续队列；不会重派原请求。'))return;await api('/api/jobs/'+job.id+'/reconcile',{confirmed:true});$('#job-dialog').close();await load('jobs');}));if(job.payload.action==='execute'&&['finished','failed','interrupted_checked'].includes(job.status))n.append(button('补充 / 继续',()=>{$('#job-dialog').close();openRun(job.payload.protocol,null,job);}));const logs=el('div',undefined,'log-actions');logs.id='job-log-actions';for(const channel of ['stdout','stderr','events.jsonl','runtime.stderr'])logs.append(button('查看 '+channel,()=>loadLog(job.id,channel),'log-button'));n.append(logs);$('#job-dialog').showModal();}
+  function showJob(job) {
+    currentJob=job;
+    const n=$('#job-content'), result=job.result, execute=job.payload.action==='execute';
+    n.replaceChildren(el('p',jobState(job)));
+    if(job.payload.operation==='run')n.append(el('p','“手动请求已受理”表示原调度已登记请求。实际执行进度和结果请查原调度记录。','meta'));
+    if(job.receipt_error)n.append(el('p',job.receipt_error,'error'));
+    if(result) {
+      const answer=result.runner?.final_answer;
+      if(execute && result.error)n.append(el('p','失败原因：'+result.error,'error'));
+      const message=execute ? result.message : result.error ?? result.message;
+      const text=execute && answer?.trim() ? answer : result.summary ?? message;
+      if(text)n.append(el('pre',text));
+      const meta=[];
+      if(result.exit_code!=null)meta.push((execute?'外层退出码：':'实际退出码：')+result.exit_code);
+      if(execute && result.runner?.runtime_exit_code!=null)meta.push('原生退出码：'+result.runner.runtime_exit_code);
+      if(result.elapsed_seconds!=null)meta.push('耗时：'+Math.round(result.elapsed_seconds)+'秒');
+      if(meta.length)n.append(el('p',meta.join(' · '),'meta'));
+    }
+    if(job.payload.activities)n.append(el('pre',job.payload.activities.map(activityLabel).join('\n')));
+    const prompt=el('details');prompt.append(el('summary','本次输入'),el('pre',job.payload.prompt??job.payload.definition??manualInput(job.payload)));n.append(prompt);
+    if(job.status==='interrupted')n.append(button('确认原执行已结束',async()=>{if(!confirm('请先核对原执行进程已经结束，且已记录其实际副作用。确认后才恢复后续队列；不会重派原请求。'))return;await api('/api/jobs/'+job.id+'/reconcile',{confirmed:true});$('#job-dialog').close();await load('jobs');}));
+    if(execute&&['finished','failed','interrupted_checked'].includes(job.status))n.append(button('补充 / 继续',()=>{$('#job-dialog').close();openRun(job.payload.protocol,null,job);}));
+    const logs=el('div',undefined,'log-actions');logs.id='job-log-actions';
+    for(const channel of ['stdout','stderr','events.jsonl','runtime.stderr'])logs.append(button('查看 '+channel,()=>loadLog(job.id,channel),'log-button'));
+    n.append(logs);$('#job-dialog').showModal();
+  }
   async function loadLog(id,channel){let offset=0;const pre=el('pre','');$('#job-content').append(pre);for(;;){const value=await api('/api/jobs/'+id+'/log?channel='+channel+'&offset='+offset);pre.textContent+=value.text;offset=value.next_offset;if(value.eof)break;}}
   document.querySelectorAll('[data-page]').forEach(n=>n.addEventListener('click',()=>load(n.dataset.page)));
   $('#refresh').addEventListener('click',()=>load());$('#search').addEventListener('input',show);$('#filter').addEventListener('change',()=>{
