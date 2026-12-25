@@ -145,7 +145,10 @@ def prepare_agent_home(source, provider, destination, shell_environment=None):
             shutil.copyfile(rule, destination / 'rules' / rule.name)
 
 
-def install(root, config, port=8765, provider=None, agent_source=None, local_ports=(), runtime_read=()):
+def install(root, config, port=8765, provider=None, agent_source=None, local_ports=(), runtime_read=(), *,
+            allow_agent_metal=False):
+    if type(allow_agent_metal) is not bool:
+        raise ValueError('allow_agent_metal 必须为布尔值')
     if sys.platform != 'darwin' or not Path('/usr/bin/sandbox-exec').exists():
         raise ValueError('正式启动框架需要 macOS Seatbelt；不会回退到无沙箱运行')
     if not 1024 <= port <= 65535:
@@ -287,13 +290,17 @@ def install(root, config, port=8765, provider=None, agent_source=None, local_por
     protected = [releases, control / 'ipc/token']
     if agent_home:
         protected += [agent_home / 'config.toml', agent_home / (selected_provider + '.config.toml'), agent_home / 'rules']
+    agent_mach = ['com.apple.SystemConfiguration.configd', 'com.apple.SecurityServer']
+    if allow_agent_metal:
+        # This is shared by A and its descendants, never Web or the scheduler bridge.
+        agent_mach.append('com.apple.MTLCompilerService')
     a_profile = profile(common + agent_dirs + exceptions + [str(agent_state), str(control / 'ipc')],
                         # Native Codex opens ancestor directory descriptors when locating
                         # the workspace. Grant directory nodes, never recursive contents.
                         [str(root / 'AGENTS.md'), str(root / 'requirements.txt'), str(root), *map(str, root.parents), str(bridge_socket), str(bridge_token), str(bridge_socket.parent)],
                         agent_dirs + [str(agent_state), str(control / 'ipc')], [str(root / 'requirements.txt')], [],
                         control / 'ipc', unix_remote=str(bridge_socket), local_ports=local_ports, protected=protected + [bridge_token], extra_unix=[agent_state],
-                        mach_extra=['com.apple.SystemConfiguration.configd', 'com.apple.SecurityServer'],
+                        mach_extra=agent_mach,
                         metadata_files=['/var', '/var/run', '/private/var/run', '/Library/Keychains', '/Library/Keychains/System.keychain',
                                         '/private/var/run/mDNSResponder', '/private/var/run/systemkeychaincheck.socket', '/private/var/run/systemkeychaincheck.done'],
                         outbound_sockets=['/private/var/run/mDNSResponder', '/private/var/run/systemkeychaincheck.socket'])
@@ -336,8 +343,11 @@ def main():
     parser.add_argument('--agent-source', type=Path)
     parser.add_argument('--allow-local-port', action='append', type=int, default=[])
     parser.add_argument('--runtime-read', action='append', type=Path, default=[])
+    parser.add_argument('--allow-agent-metal', action='store_true',
+                        help='允许 A 和全部子进程查询 Metal 编译服务，默认关闭')
     args = parser.parse_args()
-    result = install(args.root, args.config or args.root / 'config/website.json', args.port, args.provider, args.agent_source, args.allow_local_port, args.runtime_read)
+    result = install(args.root, args.config or args.root / 'config/website.json', args.port, args.provider,
+                     args.agent_source, args.allow_local_port, args.runtime_read, allow_agent_metal=args.allow_agent_metal)
     print('安装完成。按顺序分别运行：')
     print(str(Path(result['control']) / 'start-scheduler-bridge'))
     print(str(Path(result['control']) / 'start-agent'))
