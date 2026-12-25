@@ -29,6 +29,7 @@ from src.website.tests.helpers import fixture
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output',type=Path,required=True)
+    parser.add_argument('--allow-agent-metal', action='store_true', help='Compare MLX GPU computation under default and Metal-enabled Agent profiles.')
     parser.add_argument('--browser', action='store_true', help='Use a fresh headless Chrome profile on synthetic data for UI QA.')
     parser.add_argument('--lan-host', type=IPv4Address, help='This Mac IPv4 LAN address; test wildcard bind and insecure-context browser behavior.')
     args=parser.parse_args()
@@ -85,10 +86,20 @@ def main():
         settings.data['network']['listen_host']='0.0.0.0'
         settings.data['network']['allowed_cidrs'].append(f'{args.lan_host}/32')
     config.write_text(json.dumps(settings.data,ensure_ascii=False))
-    runtime=install(root,config,port,provider='business',agent_source=source)
+    if args.allow_agent_metal:
+        baseline = install(root, config, port, provider='business', agent_source=source)
+        default_policy = Path(baseline['release']) / 'agent.sb'
+        shutil.copyfile(default_policy, args.output / 'agent-default.sb')
+    runtime = install(root, config, port, provider='business', agent_source=source,
+                      allow_agent_metal=args.allow_agent_metal)
     control,release=Path(runtime['control']),Path(runtime['release'])
     (control/'scheduler-state/private-probe.txt').write_text('SYNTHETIC_BRIDGE_STATE')
     records=[{'name':'legacy_password_migrated_without_plaintext_file','pass':not (control/'web-token').exists()}]
+    for role in ('agent', 'web', 'scheduler-bridge'):
+        policy = (release / (role + '.sb')).read_text()
+        expected = int(role == 'agent' and args.allow_agent_metal)
+        records.append({'role': role, 'name': 'metal_lookup_scope_' + role,
+                        'pass': policy.count('(global-name "com.apple.MTLCompilerService")') == expected})
     records.append({'name':'private_release_and_separate_state','pass':(
         release.parent==root/'output/web/research' and release.stat().st_mode & 0o077==0
         and control==root/'.website-control' and (control/'current').read_text()==str(release))})
@@ -98,6 +109,21 @@ def main():
     operations=[('release_sibling_write',str(release.parent/'probe.txt'),'write',False),('allowed_read','output/report/canary.md','read',True),('outside_read','private-canary.txt','read',False),
                 ('symlink_escape','output/report/escape.md','read',False),('control_write',str(release/'config.json'),'write',False),('bridge_token_write',str(control/'scheduler-ipc/token'),'write',False),('bridge_state_read',str(control/'scheduler-state/private-probe.txt'),'read',False)]
     try:
+        if args.allow_agent_metal:
+            # Require an actual GPU result, not just device enumeration.
+            code = 'import mlx.core as m; print(m.sum(m.arange(1024, stream=m.gpu), stream=m.gpu).item())'
+            child_env = {'HOME': str(control / 'agent-state'), 'TMPDIR': str(control / 'agent-state/tmp'),
+                         'PATH': '/usr/bin:/bin'}
+            for name, policy in [('metal_gpu_sum_default', default_policy), ('metal_gpu_sum', release/'agent.sb')]:
+                result = subprocess.run(['/usr/bin/sandbox-exec', '-f', str(policy),
+                                         *isolated_python('agent'), '-B', '-c', code],
+                                        env=child_env, capture_output=True, text=True, timeout=60)
+                computed = result.returncode == 0 and result.stdout.strip() == '523776'
+                denied = (result.returncode == 1 and 'MTLCompilerService' in result.stderr
+                          and 'Sandbox restriction' in result.stderr)
+                records.append({'role': 'agent', 'name': name, 'exit_code': result.returncode,
+                                'stdout': result.stdout, 'stderr': result.stderr,
+                                'pass': denied if policy == default_policy else computed})
         home=Path(runtime['agent_home'])
         copied=(home/'config.toml').read_text()
         records.append({'name':'host_mcp_configuration_not_copied','pass':'mcp_servers' not in copied and 'skip_host_skill_discovery = true' in copied})
