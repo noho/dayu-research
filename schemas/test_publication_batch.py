@@ -385,6 +385,7 @@ class RemediationTests(unittest.TestCase):
     def test_ledger_and_decision_are_required_even_with_new_digests(self):
         for edit in (
             lambda t, w, d, r: t.update(index=0),
+            lambda t, w, d, r: t.update(index=None, before=None, before_sha256=None),
             lambda t, w, d, r: t.update(before_sha256='0' * 64),
             lambda t, w, d, r: t.update(basis=' '),
             lambda t, w, d, r: t.update(why='只含1200'),
@@ -580,3 +581,194 @@ class RemediationTests(unittest.TestCase):
         after['value']['raw'] = '0'
         with self.assertRaises(ValueError):
             helper.value(before, after)
+
+
+class DuplicateReviewTests(unittest.TestCase):
+    def setUp(self):
+        self.helper = pub.publication_batch.Remediation.__new__(pub.publication_batch.Remediation)
+        self.helper.detached = set()
+        period = dict(start='2024-10-01', end='2024-12-31')
+        self.raw = dict(id='x', label='营业利润', value={'decimal': '10'},
+                        context=dict(table='表一', period=period, unit='USD'))
+        other = dict(self.raw, id='y', value={'decimal': '2'})
+        self.helper.originals = {'x': ('s', self.raw), 'y': ('s', other)}
+        self.helper.case_ids = set('xyab')
+        self.helper.approval = 'batch'
+        self.helper.ledger = dict(normalize={}, cases={'1': dict(ids=list('xyab'), why='核对', basis='表一')},
+                                  affected={'x': dict(after=dict(context=dict(period=dict(period, start='2024-01-01'))))})
+        self.decision = dict(id='a', target_record_id='x', period=dict(period,basis='single_quarter'), adjust=True, amount=dict(value='1'),
+                             note='审核', item='金额', fact_status='complete', review_ref='依据',
+                             direction='add', sources=[dict(source_id='s', locator='表一', quote='原文')])
+        self.peer = dict(self.decision, id='b', target_record_id='y')
+        self.old = dict(records=[self.decision, self.peer])
+        self.new = dict(records=[copy.deepcopy(self.peer)])
+        self.actual = dict(fields={'x': ['context.period']}, withdrawals={})
+        self.entries = {'b': dict(approval_ref='batch', raw_dependencies=[dict(record_id='y')])}
+        self.helper.decisions = dict(duplicates={'a': dict(before=copy.deepcopy(self.decision), retained='b',
+                                                          retained_sha256=digest(self.peer), basis='原件', why='重复')})
+
+        self.commit_peer()
+
+    def commit_peer(self):
+        b = self.peer
+        self.helper.decisions['review'] = {'b': dict(target='y', item=b['item'], prior=b['period'],
+                                                   current=b['period'], basis=b['note'], sources=b['sources'],
+                                                   amount=b['amount'], direction=b['direction'], review=b['review_ref'],
+                                                   category='adjust_complete' if b['adjust'] else 'retain_complete')}
+        self.helper.decisions['duplicates']['a'].update(before=copy.deepcopy(self.decision),
+                                                         retained_sha256=digest(b))
+        self.new = dict(records=[copy.deepcopy(b)])
+
+    def check(self):
+        return pub.publication_batch._paired_judgments(self.old, self.new, self.actual, self.helper, self.entries)
+
+    def test_same_quarter_copy_only(self):
+        self.assertEqual(self.check(), ({'a'}, {'b'}))
+        for change in (
+                lambda: self.new['records'][0].update(direction='subtract'),
+                lambda: self.actual['fields'].clear(),
+                lambda: self.actual['fields'].update(y=['label']),
+                lambda: self.helper.ledger['affected']['x']['after'].update(context=self.raw['context']),
+                lambda: self.helper.ledger['cases']['1']['ids'].remove('b'),
+                lambda: self.helper.originals.update(y=('another', self.helper.originals['y'][1])),
+                lambda: self.entries.clear(),
+                lambda: self.entries['b'].update(approval_ref='elsewhere'),
+                lambda: self.helper.decisions['review']['b'].clear(),
+                lambda: self.helper.decisions['duplicates']['a'].update(basis=''),
+                lambda: self.helper.decisions['duplicates']['a']['before'].update(adjust=False),
+                lambda: self.helper.decisions['duplicates']['a'].update(retained_sha256='0' * 64),
+                lambda: self.new['records'].append(self.decision),
+        ):
+            self.setUp()
+            change()
+            with self.assertRaises(ValueError):
+                self.check()
+
+    def test_not_a_quarter_and_missing_dependency(self):
+        self.decision['period']['basis'] = 'cumulative'
+        self.commit_peer()
+        with self.assertRaises(ValueError):
+            self.check()
+        self.setUp()
+        for n in (self.decision, self.peer):
+            n.update(note='data_00000000-0000-4000-8000-000000000000')
+        self.commit_peer()
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_same_passage_has_no_effect_and_same_value(self):
+        self.actual = dict(fields={'y': ['context.dimensions']}, withdrawals={'x': 'hash'})
+        with self.assertRaises(ValueError):
+            self.check()
+        quote = '总部投2元。'
+        passage = '化工投4元。' + quote
+        self.raw['value'] = {'decimal': '2', 'raw': '2', 'kind': 'decimal'}
+        segment = dict(name='分部', value='化工')
+        kept = self.helper.originals['y'][1]
+        kept.update(context=dict(self.raw['context'], dimensions=[], source_notes=[quote]), value=self.raw['value'])
+        self.raw['context'].update(dimensions=[segment], source_notes=[passage])
+        corrected = dict(kept['context'], dimensions=[dict(segment, value='总部')])
+        self.helper.ledger['affected']['y'] = dict(after=dict(context=corrected))
+        for a in (self.decision, self.peer):
+            a.update(adjust=False, amount=None, direction=None)
+        self.peer['sources'][0]['quote'] = quote
+        self.decision['sources'] = [dict(self.peer['sources'][0], quote=passage)]
+        self.commit_peer()
+        self.assertEqual(self.check(), ({'a'}, {'b'}))
+        self.raw['value'] = {'decimal': '3', 'raw': '3'}
+        with self.assertRaises(ValueError):
+            self.check()
+        self.raw['value'] = kept['value']
+        self.decision['sources'][0].update(quote='化工投2元。' + quote)
+        self.raw['context']['source_notes'] = ['化工投2元。' + quote]
+        self.commit_peer()
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_matching_locator_prefix_only(self):
+        a = self.decision
+        a['sources'][0]['locator'] = '表一 / 项目 / c-1'
+        h = self.helper
+        h.ledger['sources'] = {'doc': dict(source=dict(id='s'))}
+        h.ledger['affected']['x'] = dict(before=dict(context=dict(statement='表一')),
+                                           after=dict(context=dict(statement='表二')), file='doc', cases=['1'])
+        b = dict(a, sources=[dict(a['sources'][0], locator='表二 / 项目 / c-1')])
+        self.assertTrue(h.correct_locator(a, b))
+        self.assertFalse(h.correct_locator(a, dict(b, amount=None)))
+        b['sources'][0]['locator'] = '表二 / 项目 / c-2'
+        self.assertFalse(h.correct_locator(a, b))
+
+    def test_coverage_requires_new_shares_and_evidence(self):
+        helper = self.helper
+        share = dict(coverage_end='2021-12-31', known_by='2022-03-01', events=[dict(id='split')],
+                     bindings=[dict(record_id='x', measure='shares', reflected_event_ids=['split'])])
+        initial = dict(id='limit', record_ids=['x'], share_basis=share, source_ids=[], basis=[], scope='股数', summary='股数',
+                       category='其他使用限制')
+        new = copy.deepcopy(initial)
+        new['record_ids'].append('y')
+        new['share_basis'].update(coverage_end='2024-12-31', known_by='2025-03-01')
+        new['share_basis']['bindings'].append(dict(share['bindings'][0], record_id='y'))
+        helper.ledger['affected'] = {'y': dict(before=None, after=self.raw, file='doc')}
+        helper.ledger['sources'] = {'doc': dict(source=dict(published_at='2025-01-05'))}
+        with self.assertRaises(ValueError):
+            helper.note(initial, new, set())
+        helper.ledger['extensions'] = {'limit': dict(no_new_events=True, why='逐期核对', basis='权益表')}
+        self.assertEqual(helper.note(initial, new, set()), {'y'})
+        for field, change in [('coverage_end', '2020-12-31'), ('known_by', '2024-01-01'), ('events', [])]:
+            bad = copy.deepcopy(new)
+            bad['share_basis'][field] = change
+            with self.assertRaises(ValueError):
+                helper.note(initial, bad, set())
+        source = helper.ledger['sources']['doc']['source']
+        source.update(published_at='2025-04-05')
+        with self.assertRaises(ValueError):
+            helper.note(initial, new, set())
+        source.update(published_at='2025-01-05')
+        helper.ledger['affected']['x'] = dict(before=self.raw)
+        with self.assertRaises(ValueError):
+            helper.note(initial, new, set())
+        del helper.ledger['affected']['x']
+        self.raw['context']['period'] = dict(instant='2021-12-31T12:00:00+08:00')
+        with self.assertRaises(ValueError):
+            helper.note(initial, new, set())
+        self.raw['context']['period'] = dict(instant='2023-12-31')
+        helper.ledger['affected']['y']['before'] = self.raw
+        with self.assertRaises(ValueError):
+            helper.note(initial, new, set())
+
+    def test_source_bound_note_requires_exact_coverage(self):
+        original = dict(id='n', category='其他使用限制', source_ids=['s'], record_ids=['x', 'y'],
+                        basis=[], scope='甲', summary='原说明')
+        corrected = dict(original, scope='甲乙', summary='准确范围')
+        sources = dict(x='s', y='s')
+        self.assertEqual(self.helper.note(original, corrected, set(), sources), {'x', 'y'})
+        for candidate, mapping in [(corrected, dict(x='s', y='t')), (dict(corrected, record_ids=['x']), sources),
+                                   (dict(corrected, source_ids=[]), sources)]:
+            with self.assertRaises(ValueError):
+                self.helper.note(original, candidate, set(), mapping)
+
+    def test_missing_passage_details_are_not_proof(self):
+        raw = dict(context={}, value=dict(kind='decimal', raw='2', decimal='2'))
+        with self.assertRaises(ValueError):
+            pub.publication_batch._same_passage(raw, raw, raw, '甲乙2', '乙2')
+
+    def test_no_partial_numeric_matches_or_reformatted_duplicate(self):
+        segment = dict(name='分部', value='化工')
+        common = dict(name='分部', value='总部')
+        corrected = dict(context=dict(dimensions=[common]))
+        for text in ('化工投1,200元。总部投1200元。', '化工投1,200元。总部投12000元。',
+                     '化工投10元。总部投12000元。', '化工投1200.00元。总部投1,200元。'):
+            tail = text[text.index('总部'):]
+            raw = dict(context=dict(dimensions=[segment], source_notes=[text]),
+                       value=dict(kind='decimal', raw='1200', decimal='1200'))
+            kept = dict(context=dict(dimensions=[], source_notes=[tail]))
+            with self.assertRaises(ValueError):
+                pub.publication_batch._same_passage(raw, kept, corrected, text, tail)
+
+    def test_require_real_quarter_and_year(self):
+        quarter = dict(start='2024-10-01', end='2024-12-31')
+        year = dict(quarter, start='2024-01-01')
+        self.assertTrue(pub.publication_batch._quarter_to_year(quarter, year))
+        self.assertFalse(pub.publication_batch._quarter_to_year(year, year))
+        self.assertFalse(pub.publication_batch._quarter_to_year(quarter, dict(year, start='2024-07-01')))
+        self.assertFalse(pub.publication_batch._quarter_to_year(quarter, dict(year, end='2024-12-30')))

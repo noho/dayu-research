@@ -6,6 +6,7 @@ that the actual differences are exactly the independently reviewed changes.
 import json
 import re
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 if __package__:
@@ -83,6 +84,9 @@ class Remediation:
             self.evidence.append(proof['indirect'])
         self.detached = set()
         self.raw_ids = set()
+        self.originals = {}
+        self.pairs = self.decisions.get('duplicates', {})
+        self.approval = approval
         self.synced = set()
         self.periods = set()
         self.case_ids = {i for c in self.ledger['cases'].values()
@@ -92,11 +96,16 @@ class Remediation:
     def raw(self, name, packet, candidate, file_hash):
         rows = {r['id']: r for r in candidate['records']}
         old = packet['records']
+        original_ids = {r['id'] for r in old}
+        if self.pairs:
+            self.originals.update({r['id']: (packet['source']['id'], r) for r in old if r['id'] in self.case_ids})
         for i, item in self.ledger['affected'].items():
             if item['file'] != name:
                 continue
             self.raw_ids.add(i)
             index = item['index']
+            if index is None and i in original_ids:
+                raise ValueError('现有披露不得以空写前记录冒充补录')
             if index is not None and (type(index) is not int or not 0 <= index < len(old)):
                 raise ValueError('原披露底稿下标无效')
             a, b = old[index] if index is not None else None, rows.get(i)
@@ -128,20 +137,52 @@ class Remediation:
                 return
         raise ValueError('原披露值更正超出逐项核实范围')
 
-    def note(self, before, note, removed):
-        if (before['category'] not in raw_admission.LIMITATIONS or before['source_ids']
+    def note(self, before, note, removed, sources=None):
+        if (before['category'] not in raw_admission.LIMITATIONS
                 or 'selection' in before or not before['record_ids']):
             raise ValueError('仅准修订记录级事实限制')
         prior, current = before['record_ids'], note['record_ids']
         old, new = set(prior), set(current)
         expected = dict(before)
+        if before['source_ids']:
+            if (not sources or 'share_basis' in before or old & removed
+                    or {sources.get(i) for i in prior} != set(before['source_ids'])
+                    or digest(dict(before, scope=note['scope'], summary=note['summary'],
+                                   basis=note['basis'])) != digest(note)):
+                raise ValueError('已有来源的记录限制须保留绑定、类别及完整来源')
+            return old
         if 'share_basis' in before and new - old:
             extra = current[len(prior):]
             if (current[:len(prior)] != prior or len(new) != len(current)
                     or new & removed or not set(extra) <= self.case_ids):
                 raise ValueError('仅可在原股份关系后追加本批逐项核实的记录')
             expected['record_ids'] = current
-            expected['share_basis'] = _append_share_bindings(before['share_basis'], note, extra)
+            share = before['share_basis']
+            expected['share_basis'] = _append_share_bindings(share, note, extra)
+            end = note['share_basis'].get('coverage_end')
+            if end != share.get('coverage_end'):
+                evidence = self.ledger.get('extensions', {}).get(note['id'], {})
+                known = note['share_basis']['known_by']
+                events = {e['id'] for e in share['events']}
+                links = expected['share_basis']['bindings'][len(share['bindings']):]
+                if (not share['coverage_end'] < end <= known or known < share['known_by']
+                        or evidence.get('no_new_events') is not True
+                        or not all(_documentation(evidence.get(k)) for k in ('basis', 'why'))
+                        or any(b['measure'] != 'shares' or set(b['reflected_event_ids']) != events for b in links)):
+                    raise ValueError('股份区间延长仅适用于逐项核定无新拆并的新增股数')
+                if old.intersection(self.ledger['affected']):
+                    raise ValueError('延长覆盖时不得同时改动原绑定披露')
+                for i in extra:
+                    item = self.ledger['affected'].get(i)
+                    if not item or item['before'] is not None or not item['after']:
+                        raise ValueError('延长覆盖仅可补录股数')
+                    period = item['after']['context']['period']
+                    first_day = SHARES.public_day(period.get('instant') or period['start'])
+                    published = self.ledger['sources'][item['file']]['source'].get('published_at')
+                    if (first_day <= date.fromisoformat(share['coverage_end']) or not published
+                            or SHARES.public_day(published) > date.fromisoformat(known)):
+                        raise ValueError('新增股数须晚于原区间且来源不晚于核定日')
+                expected['share_basis'].update(coverage_end=end, known_by=known)
         elif 'share_basis' in before:
             share = before['share_basis']
             kept = [b for b in share['bindings'] if b['record_id'] not in removed]
@@ -163,16 +204,34 @@ class Remediation:
             raise ValueError('附注说明须对应本批核定披露')
         return affected
 
-    def judgment(self, a, b, dependencies):
-        i = a['id']
-        if digest(self.ledger['normalize'].get(i)) != digest(dict(before=a, after=b)):
-            raise ValueError('判断前后明细不符')
-        decision = self.decisions['review'].get(i, {})
-        expected = dict(target=b['target_record_id'], item=b['item'], prior=a['period'], current=b['period'],
+    def check_decision(self, b, previous):
+        decision = self.decisions['review'].get(b['id'], {})
+        expected = dict(target=b['target_record_id'], item=b['item'], prior=previous['period'], current=b['period'],
                         basis=b['note'], sources=b['sources'], amount=b['amount'], direction=b['direction'],
                         review=b['review_ref'], category=('adjust_' if b['adjust'] else 'retain_') + b['fact_status'])
         if any(k not in decision or digest(decision[k]) != digest(v) for k, v in expected.items()):
             raise ValueError('判断核对与变动明细不一致')
+
+    def correct_locator(self, a, b):
+        target = a['target_record_id']
+        item = self.ledger.get('affected', {}).get(target)
+        if not item or len(a['sources']) != 1 or not item['before'] or not item['after']:
+            return False
+        original = a['sources'][0]
+        old = item['before']['context'].get('statement')
+        new = item['after']['context'].get('statement')
+        if (not old or not new or old == new or not original['locator'].startswith(old + ' / ')
+                or self.ledger['sources'][item['file']]['source']['id'] != original['source_id']
+                or not any({target, a['id']} <= set(self.ledger['cases'][x]['ids']) for x in item['cases'])):
+            return False
+        loc = new + original['locator'][len(old):]
+        return digest(dict(a, sources=[dict(original, locator=loc)])) == digest(b)
+
+    def judgment(self, a, b, dependencies):
+        i = a['id']
+        if digest(self.ledger['normalize'].get(i)) != digest(dict(before=a, after=b)):
+            raise ValueError('判断前后明细不符')
+        self.check_decision(b, a)
         self.synced.add(i)
         if digest(dict(a, period=b['period'])) == digest(b):
             self.periods.add(i)
@@ -181,6 +240,8 @@ class Remediation:
         if i not in self.case_ids or not refs <= dependencies:
             raise ValueError('判断修订缺少逐项核实或实际依赖')
         if a['sources'] != b['sources']:
+            if self.correct_locator(a, b):
+                return True
             kept = [s for s in a['sources'] if not self.detached.intersection(RAW_ID.findall(json.dumps(s)))]
             removed = set(RAW_ID.findall(json.dumps(a['sources']))) - refs
             if (kept and removed and removed <= self.detached and not removed & dependencies
@@ -292,7 +353,7 @@ def _notes_delta(old, new, actual, sources, remedy=None):
         if remedy and digest(remedy.ledger['notes'].get(note['id'])) != digest(dict(before=before, after=note)):
             raise ValueError('附注前后明细不符')
         if remedy and before:
-            extra = remedy.note(before, note, removed)
+            extra = remedy.note(before, note, removed, sources)
         elif before:
             retained = [i for i in before['record_ids'] if i not in removed]
             extra = ids[len(retained):]
@@ -380,6 +441,115 @@ def _reference_delta(root, previous, approval, proof, prior, candidate, actual, 
     return affected
 
 
+def _same_passage(raw, kept, corrected, passage, quote):
+    # A truncated excerpt can inherit the preceding segment's name. Require
+    # one amount, the same excerpt ending, and one newly identified segment.
+    ctx, other = raw['context'], kept['context']
+    title = corrected['context'].get('dimensions', [])
+    common = other.get('dimensions', [])
+    previous = ctx.get('dimensions', [])
+    extra = [v for v in previous if v not in common]
+    if raw['value']['kind'] != 'decimal':
+        raise ValueError('重复摘录必须对应明确金额')
+    amount = Decimal(raw['value']['decimal'])
+
+    def occurrences(text):
+        values = re.findall(r'(?<![.0-9])[-+]?\d+(?:,\d{3})*(?:\.\d+)?(?![.0-9])', text)
+        return sum(Decimal(v.replace(',', '')) == amount for v in values)
+
+    if (len(extra) != 1 or len(title) != len(common) + 1 or title[:-1] != common
+            or [v for v in previous if v != extra[0]] != common
+            or extra[0]['name'] != title[-1]['name'] or title[-1]['value'] == extra[0]['value']
+            or title[-1]['value'] not in quote or extra[0]['value'] in quote
+            or extra[0]['value'] not in passage or occurrences(passage) != 1 or occurrences(quote) != 1
+            or ctx.get('source_notes') != [passage] or other.get('source_notes') != [quote]
+            or digest(dict(ctx, dimensions=common, source_notes=[quote])) != digest(other)):
+        raise ValueError('重复摘录须同一原句及金额，且仅纠正由上文误带的分部')
+
+
+def _quarter_to_year(before, after):
+    # Only a final fiscal quarter and a year ending on the same day.
+    if not before.get('end') or before['end'] != after.get('end') or not all(
+            p.get('start') for p in (before, after)):
+        return False
+    end = date.fromisoformat(before['end'])
+    quarter, year = (1 + (end - date.fromisoformat(p['start'])).days for p in (before, after))
+    return quarter in (89, 90, 91, 92, 98) and year in (364, 365, 366, 371)
+
+
+def _paired_judgments(old, new, actual, remedy, entries):
+    """Only drop a stale copy of a judgment still present on its verified peer."""
+    pairs = remedy.decisions.get('duplicates', {}) if remedy else {}
+    if not pairs:
+        return set(), set()
+    prior = {a['id']: a for a in old['records']}
+    current = {a['id']: a for a in new['records']}
+    dropped = set(pairs)
+    if (not dropped <= prior.keys() or dropped & current.keys()
+            or not dropped <= remedy.case_ids or not entries):
+        raise ValueError('撤出判断须逐笔列明、实际移除并有保留判断审核')
+    retained = set()
+    for key, evidence in pairs.items():
+        a = prior[key]
+        survivor = evidence['retained']
+        peer = prior.get(survivor)
+        if (not peer or survivor not in entries or survivor not in remedy.case_ids
+                or digest(current.get(survivor)) != digest(peer)
+                or digest(evidence.get('before')) != digest(a)
+                or evidence.get('retained_sha256') != digest(peer)
+                or not _documentation(evidence.get('basis')) or not _documentation(evidence.get('why'))):
+            raise ValueError('重复判断的原版本、保留版本或证据未核定')
+        i, j = a['target_record_id'], peer['target_record_id']
+        if (i == j or i not in remedy.originals or j not in remedy.originals
+                or not {i, j} <= remedy.case_ids or j in actual['withdrawals']
+                or j not in {r['record_id'] for r in entries[survivor]['raw_dependencies']}):
+            raise ValueError('重复判断须对应同一已核原表的不同目标')
+        entry = entries[survivor]
+        refs = set(RAW_ID.findall(json.dumps(peer))) | {j}
+        if (entry['approval_ref'] != remedy.approval or
+                not refs <= {r['record_id'] for r in entry['raw_dependencies']}):
+            raise ValueError('保留判断须使用本批批准并列明全部引用')
+        remedy.check_decision(peer, peer)
+        source, raw = remedy.originals[i]
+        other, kept = remedy.originals[j]
+        ctx = raw['context']
+        if (other != source or raw['label'] != kept['label']
+                or any(s['source_id'] != source for s in a['sources'])
+                or not any({i, j, key, survivor} <= set(c['ids']) and _documentation(c.get('basis'))
+                           and _documentation(c.get('why')) for c in remedy.ledger['cases'].values())):
+            raise ValueError('须同源同项目且有共同逐项依据')
+        expected = dict(a, id=survivor, target_record_id=j)
+        if i in actual['withdrawals']:
+            # A duplicated passage may have captured a longer prefix of the same quote.
+            if (a['adjust'] is not False or a['amount'] is not None or a['direction'] is not None
+                    or len(a['sources']) != 1 or len(peer['sources']) != 1
+                    or digest(raw['value']) != digest(kept['value'])
+                    or any(ctx.get(k) != kept['context'].get(k) for k in ('unit', 'currency', 'scale', 'period'))
+                    or actual['fields'].get(j) != ['context.dimensions']):
+                raise ValueError('仅允许同值同期间的重复保留项随误提撤出')
+            quote = peer['sources'][0].get('quote')
+            passage = a['sources'][0].get('quote')
+            if not quote or not passage:
+                raise ValueError('重复摘录缺少原始引句')
+            _same_passage(raw, kept, remedy.ledger['affected'][j]['after'], passage, quote)
+            if not quote.strip() or not passage.endswith(quote):
+                raise ValueError('保留引句不匹配')
+            expected['sources'] = [dict(a['sources'][0], quote=quote)]
+        else:
+            # A comparison column was mistaken for another column of the very same row.
+            fields = set(actual['fields'].get(i, ()))
+            if (a['period']['basis'] != 'single_quarter' or j in actual['fields']
+                    or 'context.period' not in fields or fields - {'context.period', 'context.column_headers'}
+                    or digest(ctx) != digest(kept['context']) or not ctx.get('table')
+                    or any(ctx['period'].get(k) != a['period'].get(k) for k in ('instant', 'start', 'end'))
+                    or not _quarter_to_year(ctx['period'], remedy.ledger['affected'][i]['after']['context']['period'])):
+                raise ValueError('仅允许原列不变且误绑列实际改期的重复判断撤出')
+        if not a['sources'] or digest(peer) != digest(expected):
+            raise ValueError('判断内容或执行口径不同，不得撤出')
+        retained.add(survivor)
+    return dropped, retained
+
+
 def _normalize_delta(old, new, actual, review, approval, remedy=None):
     """All directly affected judgments are rechecked, including quoted Raw IDs."""
     changed = actual['fields'].keys()
@@ -389,9 +559,14 @@ def _normalize_delta(old, new, actual, review, approval, remedy=None):
         frozen_records.check_update(old, new)
         if digest(dict(old, records=[])) != digest(dict(new, records=[])):
             raise ValueError('不得更换 Normalize 身份或元数据')
-    affected = set()
+    dropped, affected = _paired_judgments(old, new, actual, remedy, entries)
     synced = 0
-    for a, b in zip(old['records'], new['records'], strict=True):
+    survivors = (a for a in old['records'] if a['id'] not in dropped)
+    for a, b in zip(survivors, new['records'], strict=True):
+        if a['id'] != b['id']:
+            raise ValueError('不得替换或重排判断')
+        if dropped and dropped.intersection(re.findall(r'adjustment_[0-9a-f-]{36}', json.dumps(b))):
+            raise ValueError('仍引用已撤出的重复判断')
         refs = set(RAW_ID.findall(json.dumps(a, ensure_ascii=False)))
         if refs & removed:
             raise ValueError('Normalize 仍引用撤出的原披露')
@@ -414,7 +589,7 @@ def _normalize_delta(old, new, actual, review, approval, remedy=None):
                 raise ValueError('仅允许无金额方向的保留或缺口判断同步改期')
             synced += 1
     if (entries.keys() != affected or bool(affected) != (review is not None)
-            or (old is not new and not synced)):
+            or (old is not new and not (synced or dropped))):
         raise ValueError('Normalize 审核范围、实际引用或改期集合不一致')
     return synced
 
@@ -498,6 +673,10 @@ def plan(root, previous, approval, update, read_candidate, read_file):
                   added_count=len(actual['additions']), withdrawn_count=len(actual['withdrawals']))
     if remedy:
         remedy.finish(actual, scoped, docs, nr)
+        if remedy.decisions.get('duplicates'):
+            if nr is None:
+                raise ValueError('重复判断须同时复核保留项')
+            result['duplicate_judgment_count'] = len(remedy.decisions['duplicates'])
         result['remediation_evidence'] = remedy.evidence
     if reference:
         result.update(reference_ledger=proof['ledger'], reference_approval=proof['authorization'])
