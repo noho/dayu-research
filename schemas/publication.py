@@ -446,6 +446,10 @@ def _check_context(company, documents, hashes, review, normalize_review, plan, *
         if batch and sync:
             publication_batch.check_dependencies(package, bundles, normalize_review,
                                                  prior['reported_sources'])
+            removed = plan.get('duplicate_judgment_count', 0)
+            if removed:
+                previous = dict(previous, admitted_count=previous['admitted_count'] - removed,
+                                reviewed_count=previous['reviewed_count'] - removed)
             previous = dict(previous, review_sha256=digest(plan), normalize_sha256=digest(package))
         elif sync:
             errors = normalize_admission.NORMALIZE.validate_package(package)
