@@ -39,15 +39,7 @@
     "operations": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "下载",
-        "业绩摘要",
-        "定性分析",
-        "电话会梳理",
-        "数据提取",
-        "展示",
-        "估值"
-      ],
+      "description": "尚未启动的操作可省略。仅对缺省的操作按未执行读取，已登记的操作须完整保留四个字段。",
       "properties": {
         "下载": {
           "$ref": "#/$defs/operation"
@@ -76,6 +68,7 @@
   "$defs": {
     "operation": {
       "type": "object",
+      "default": {"status": "未执行", "date": null, "gap": null, "reference": null},
       "additionalProperties": false,
       "required": [
         "status",

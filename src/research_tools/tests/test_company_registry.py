@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from src.research_tools.company_registry import parse_registry
+from src.research_tools.company_registry import parse_registry, read_registry
 
 
 def example():
@@ -19,6 +19,57 @@ def example():
 
 
 class CompanyRegistryTests(unittest.TestCase):
+    def test_download_only_registration_round_trips_without_placeholders(self):
+        value = example()
+        value['operations'] = {
+            '下载': dict(status='已完成', date='2026-12-26', gap=None,
+                       reference='records/reviews/example/download.json'),
+        }
+        text = json.dumps(value)
+        self.assertEqual(parse_registry(text), value)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / '示例公司.json'
+            path.write_text(text)
+            ops = read_registry(path)['operations']
+            self.assertEqual(ops['下载'], value['operations']['下载'])
+            self.assertEqual(ops['数据提取'], dict(status='未执行', date=None, gap=None, reference=None))
+            self.assertEqual(path.read_text(), text)
+
+    def test_empty_operations_and_explicit_unstarted_are_equivalent(self):
+        value = example()
+        initial = dict(status='未执行', date=None, gap=None, reference=None)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / '示例公司.json'
+            path.write_text(json.dumps(dict(value, operations={})))
+            view = read_registry(path)
+            self.assertEqual(view['operations'], {op: initial for op in value['operations']})
+            path.write_text(json.dumps(dict(value, operations={'估值': initial})))
+            self.assertEqual(read_registry(path), view)
+            view['operations']['下载']['status'] = '执行中'
+            self.assertEqual(view['operations']['展示'], initial)
+            self.assertEqual(read_registry(path)['operations']['下载'], initial)
+
+    def test_explicit_states_survive_even_without_date_or_reference(self):
+        value = example()
+        value['operations']['数据提取']['gap'] = '已有旧稿，交审阶段不明'
+        value['operations']['展示'].update(status='不适用', gap=None)
+        value['operations']['估值'].update(status='未执行', date='2026-12-01', gap=None)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / '示例公司.json'
+            path.write_text(json.dumps(value))
+            self.assertEqual(read_registry(path), value)
+
+    def test_missing_file_and_invalid_entries_are_not_unstarted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / '示例公司.json'
+            with self.assertRaises(FileNotFoundError):
+                read_registry(path)
+            self.assertFalse(path.exists())
+            for ops in (None, {'下载': None}, {'下载': {'status': '未执行'}}, {'下载 ': {}}):
+                path.write_text(json.dumps(dict(example(), operations=ops)))
+                with self.subTest(ops=ops), self.assertRaises(ValueError):
+                    read_registry(path)
+
     def test_current_state_accepts_unknown_and_real_date(self):
         value = example()
         value['operations']['下载'].update(status='已完成', date='2024-02-29', gap=None,
@@ -37,7 +88,15 @@ class CompanyRegistryTests(unittest.TestCase):
     def test_rejects_history_results_invalid_states_dates_and_operations(self):
         cases = [
             lambda v: v.update(history=[]),
-            lambda v: v['operations'].pop('估值'),
+            lambda v: v.pop('operations'),
+            lambda v: v.update(operations=None),
+            lambda v: v['operations'].update(估值=None),
+            lambda v: v['operations'].update(估值={}),
+            lambda v: v['operations']['估值'].pop('status'),
+            lambda v: v['operations']['估值'].pop('date'),
+            lambda v: v['operations']['估值'].pop('reference'),
+            lambda v: v['operations']['估值'].pop('gap'),
+            lambda v: v['operations'].update(数据提取中=v['operations'].pop('数据提取')),
             lambda v: v['operations'].update(自由操作={}),
             lambda v: v['operations']['估值'].update(status='已完成；旧结果 SECRET'),
             lambda v: v['operations']['估值'].update(price=123),
@@ -64,7 +123,7 @@ class CompanyRegistryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             good = Path(directory) / '示例公司.json'
             wrong = Path(directory) / '另一个主体.json'
-            text = json.dumps(example(), ensure_ascii=False)
+            text = json.dumps(dict(example(), operations={}), ensure_ascii=False)
             good.write_text(text)
             wrong.write_text(text)
             result = subprocess.run(

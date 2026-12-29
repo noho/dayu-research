@@ -2,7 +2,7 @@
 
 这里只存放可复用的结构契约、说明、虚构示例和校验工具，纳入 Git。官方原件放在 `1财报/`，入库数据放在 `data/`，来源清单放在 `records/source_manifest/`，已交审版本和必要依据按[持久记录白名单](../AGENTS.md#records-持久记录白名单)归档，缓存及运行日志放在 `orch/`，最终报告默认放在 `output/`。
 
-- [公司当前登记 v0.1.0](company-registry/README.md)：七项操作的当前状态、日期、简短执行缺口及依据入口；替代 Markdown 登记。
+- [公司当前登记 v0.1.0](company-registry/README.md) 记录七种操作的当前状态、日期、执行缺口及依据入口。尚未启动的操作可省略，读取时按“未执行”处理。
 - [研究数据存取 v0.2.0](research-data/v0.2.0/README.md)
 - [JSON Schema](research-data/v0.2.0/schema.json)
 - [估值结果 v1.2.0](valuation-result/README.md) 规定估值报告同版 JSON 的证券与报价口径、经营条件、主估值标记、敏感性测试、方法、每股回报和回本结果。兼容 v1.0.0、v1.1.0 旧结果。
