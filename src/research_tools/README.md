@@ -33,9 +33,13 @@
 
 对确认含 SEC 传输封装的 TEXT 切片，显式调用 `sec_documents.unwrap_xml_transport(text_bytes)`。仅移除成对独占首尾行的 `<XBRL>` 或 `<XML>` 标签，保留内层原始换行。无标记返回 `None`，边界歧义或空载荷报错。返回的派生字节及回执按 TEXT 切片内的半开区间、处理前后哈希与拆件回执关联。另核格式和内容，不能据此认定与独立下载的附件字节一致。
 
-### 官方入口采集
+### 回放登记
 
 同场回放按[登记与注册](../../handbook/财报下载.md#登记与注册)核准后，调用 `src.research_tools.registration.claim_registration(platform, event_id, owner)`。传入规范化的平台标识、场次 ID 和本次执行 ID，均不得含个人资料或凭据。仅新返回的 `claim` 允许本次提交，返回 `None` 时只对账。取得结果后用 `record_registration(platform, event_id, claim, status)` 记录 `submitted`、`unknown` 或已证实未提交的 `not_submitted`。同一来源的记录位于 `records/source_manifest/registrations/`，`pending` 和 `unknown` 不因超时释放。
+
+取得占用后，同模块的 `registration_fields(platform, event_id, claim, ["first_name", "last_name", "email"])` 只返回指定字段。按实际表单调整列表，本次用户指定的值通过关键字参数 `overrides` 传入字典。只在内存中代填，禁止输出返回值。工具不提交表单。缺项等已确认未提交的情况按 `not_submitted` 核记。
+
+### 官方入口采集
 
 从项目根调用 `src.research_tools.capture`。目标文件为 JSON 数组，每项提供唯一 `name`、公开 HTTP(S) `url`、`method`（GET 或公开查询 POST）、`kind`（html 或 json）和适用的 POST `data`。只传当前授权范围内的目标。
 

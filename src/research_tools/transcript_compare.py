@@ -169,6 +169,54 @@ def _locate(comparison, alignment, block, cursors=None):
     return result
 
 
+def reference_segments(comparison, engine, ranges):
+    """Map ordered reference passages to whole segment candidates, never word times."""
+    if engine not in ("whisper", "qwen") or "reference" not in comparison["sources"]:
+        raise ValueError("Expected an ASR engine and reference text")
+    source = comparison["sources"][engine]
+    reference = comparison["sources"]["reference"]["text"]
+    passages = []
+    previous = 0
+    for span in ranges:
+        start, end = _char_range(span, len(reference))
+        if start < previous or start == end:
+            raise ValueError("Expected ordered, nonempty, disjoint reference ranges")
+        passages.append({"reference_chars": [start, end], "segments": []})
+        previous = end
+
+    collection = "alignments" if source["text"] == source["segment_text"] else "segment_alignments"
+    index, = (i for i, pair in enumerate(comparison[collection])
+              if pair["left"] == engine and pair["right"] == "reference")
+    pos = 0
+    for block in iter_alignment_blocks(comparison, index, collection=collection):
+        if block["kind"] != "equal":
+            continue
+        # Equal blocks can cross several paragraphs with different whitespace.
+        left, right = block["left"], block["right"]
+        segments = iter(left["segments"])
+        segment = next(segments, None)
+        for word, ref in zip(_TOKENS.finditer(source["segment_text"], *left["char_range"]),
+                             _TOKENS.finditer(reference, *right["char_range"]), strict=True):
+            if word[0] != ref[0]:
+                raise ValueError("Inconsistent equal block")
+            while pos < len(passages) and passages[pos]["reference_chars"][1] <= ref.start():
+                pos += 1
+            if pos == len(passages):
+                break
+            start, end = passages[pos]["reference_chars"]
+            if ref.start() < start or ref.end() > end or not any(c.isalnum() for c in word[0]):
+                continue
+            while segment and segment["char_range"][1] <= word.start():
+                segment = next(segments, None)
+            if segment and segment["char_range"][0] <= word.start() and word.end() <= segment["char_range"][1]:
+                hits = passages[pos]["segments"]
+                if not hits or hits[-1] != segment:
+                    hits.append(segment)
+    return {"engine": engine, "audio_sha256": comparison["audio_sha256"], "passages": passages,
+            "timestamp_basis": source["timestamp_basis"], "segment_check": source["segment_check"],
+            "content_review": "pending", "listening_review": "pending"}
+
+
 def align_sections(left, right, sections, *, max_tokens=30000):
     """Align explicitly paired, exhaustive text sections; no automatic time/proportion split.
 

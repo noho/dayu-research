@@ -109,6 +109,8 @@ CLI 0 为机器完成待核，1 为完成带诊断待核，2 为失败，130 为
 
 整场对照用 `iter_alignment_blocks(comparison, alignment_index)` 按顺序一次遍历所有块，单块用 `locate_alignment_block(comparison, alignment_index, block_index)`。先按 left、right 定位来源对。有对应分段对照时使用默认集合 segment_alignments，否则指定 `collection="alignments"`。下标只在选定集合内有效。直接使用各侧返回的 `text` 和相交的完整 `segments`，避免重新拼接时遗漏换行或把两路段号当作对应关系。原始全文与段文本不同时，原始全文块保持 `unmapped_text_basis`，参考文字和空侧不生成时间。返回的 `segment_check`、粗分块时间及时间轴限制继续由调用方核定。
 
+按参考稿段落查找候选音频区间时，分别调用 `transcript_compare.reference_segments(comparison, engine, ranges)`。传入 `whisper` 或 `qwen` 和原参考文本中有序、不重叠的非空字符区间 `[起点, 终点)`。按输入顺序读取 `passages` 中的 `segments`。仅返回有字词或数字匹配的整段，未匹配留空。同词重复可能错配，按 `timestamp_basis`、`segment_check` 和原音核实，禁止用分块边界推算字词时间。
+
 长稿使用 `align_sections(left, right, sections, max_tokens=30000)`；每项明确两份完整输入的 `left_chars/right_chars`，采用左闭右开字符区间，必须从零起、顺序相接、覆盖至各自末尾。缺段、重叠、尾部遗漏或单段超上限均拒绝；空侧可表达插删。输出保存全文与计划，块字符范围回到完整输入坐标，token 范围仍属本段。`literal_coverage_complete` 只证明输入字符分配无遗漏，不证明两边章节配对正确或原始会议完整。调用方按实际内容核定分段，禁止按时长／字符比例自动假定对应，或因零秒起始、空白裁剪丢失原文。
 
 ## 单步骤能力

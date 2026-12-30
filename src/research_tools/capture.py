@@ -106,24 +106,25 @@ def allowed_url(url):
     return parsed.hostname.lower().removesuffix('.')
 
 
-def ensure_settings():
+def ensure_settings(*, root=None):
     """Publish a complete blank template once, without replacing local credentials."""
-    if SETTINGS_PATH.exists() or SETTINGS_PATH.is_symlink():
-        return SETTINGS_PATH
+    path = SETTINGS_PATH if root is None else root / 'config/setting.json'
+    if path.exists() or path.is_symlink():
+        return path
     template = SETTINGS_SAMPLE.read_bytes()
-    SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(dir=SETTINGS_PATH.parent, prefix='.setting-')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix='.setting-')
     temporary = Path(name)
     try:
         with os.fdopen(fd, 'wb') as temp:
             temp.write(template)
         try:
-            os.link(temporary, SETTINGS_PATH)
+            os.link(temporary, path)
         except FileExistsError:
             pass  # Another process created the local file first.
     finally:
         temporary.unlink()
-    return SETTINGS_PATH
+    return path
 
 
 def sec_agent():
