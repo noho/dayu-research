@@ -251,6 +251,35 @@ def read_facts(input_path, *, source_format, expected_sha256=None, encoding=None
                             "No fact deduplication or fiscal-period inference; unsupported transforms are explicit."]}
 
 
+def iter_fact_bindings(result):
+    """Yield original (fact, context, unit) nodes from one read_facts result.
+
+    Treat nodes as read-only. Absent, ambiguous or wrong-kind references
+    yield None in that slot. Inspect diagnostics even when both slots resolve.
+    """
+    source = result["source"]["sha256"]
+
+    def nodes(kind):
+        for node in result[kind]:
+            if node["key"]["source_sha256"] != source:
+                raise ValueError("XBRL nodes belong to different sources")
+            yield node
+
+    def resolve(fact, attr, index):
+        ref = fact["references"].get(attr)
+        if not ref or len(ref["matches"]) != 1:
+            return None
+        node = index.get(ref["literal"])
+        if node is not None and node["key"] == ref["matches"][0]:
+            return node
+        return None
+
+    contexts = {node["key"]["local_id"]: node for node in nodes("contexts")}
+    units = {node["key"]["local_id"]: node for node in nodes("units")}
+    for fact in nodes("facts"):
+        yield fact, resolve(fact, "contextRef", contexts), resolve(fact, "unitRef", units)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path)

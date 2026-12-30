@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from src.research_tools.artifacts import sha256_bytes
-from src.research_tools.review_inputs import write_review_inputs
+from src.research_tools.review_inputs import candidate_id, write_review_inputs
 from src.research_tools.review_pack import ROOT, inspect_review_pack, load_review_pack, main
 
 ENTITY = "entity_00000000-0000-4000-8000-000000000001"
@@ -44,6 +44,34 @@ def synthetic_pack():
         "basis": [{"kind": "review_conclusion", "text": "Artificial", "reference": "synthetic-review#1"}]}],
         "source_availability": []}
     return {"raw": raw, "normalize": normalize, "reading_notes": notes}
+
+
+class CandidateIdTests(unittest.TestCase):
+    def test_reuse_across_batches_and_distinct_keys(self):
+        ids = {}
+        self.assertEqual(candidate_id(ids, "data", "a|b", "c", existing_id=DATA), DATA)
+        new = candidate_id(ids, "data", "a", "b|c")
+        self.assertEqual(len({DATA, new, candidate_id(ids, "data", 1),
+                              candidate_id(ids, "data", "1"), candidate_id(ids, "source", 1)}), 5)
+        restored = json.loads(json.dumps(ids))
+        with patch("src.research_tools.review_inputs.uuid4", side_effect=AssertionError):
+            self.assertEqual(candidate_id(restored, "data", "a|b", "c"), DATA)
+            self.assertEqual(candidate_id(restored, "data", "a", "b|c"), new)
+
+    def test_invalid_or_conflicting_binding_does_not_overwrite(self):
+        ids = {}
+        candidate_id(ids, "entity", "主体", existing_id=ENTITY)
+        before = ids.copy()
+        for args, value in [(("entity", "主体"), OTHER), (("data", "row"), SOURCE),
+                            (("data", "row"), DATA.replace("-4000-", "-1000-")),
+                            (("unknown", 1), None), (("data",), None), (("data", True), None),
+                            (("data", " "), None), (("data", None), None)]:
+            with self.subTest(args=args, value=value), self.assertRaises(ValueError):
+                candidate_id(ids, *args, existing_id=value)
+        self.assertEqual(ids, before)
+        ids[next(iter(ids))] = None
+        with self.assertRaises(ValueError):
+            candidate_id(ids, "entity", "主体")
 
 
 class ReviewPackTests(unittest.TestCase):

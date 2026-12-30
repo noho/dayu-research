@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from src.research_tools.xbrl import read_facts, XBRLI, IX, XSI
+from src.research_tools.xbrl import iter_fact_bindings, read_facts, XBRLI, IX, XSI
 
 
 class XbrlTests(unittest.TestCase):
@@ -24,6 +24,27 @@ class XbrlTests(unittest.TestCase):
         path = self.root / filename
         path.write_text(content)
         return read_facts(path, source_format='ixbrl' if inline else 'xbrl', **kwargs)
+
+    def test_bindings_keep_order_nil_and_optional_unit(self):
+        result = self.read('<t:Amount contextRef="c" unitRef="u" n:nil="true"/>'
+                           '<t:Label contextRef="c">name</t:Label>', inline=False)
+        first, last = list(iter_fact_bindings(result))
+        self.assertIs(first[0], result["facts"][0])
+        self.assertIs(first[1], result["contexts"][0])
+        self.assertIs(first[2], result["units"][0])
+        self.assertEqual(last, (result["facts"][1], first[1], None))
+
+    def test_bindings_require_unique_typed_references(self):
+        result = self.read('<div id="c"/><x:unit id="u"/>'
+                           '<i:nonFraction name="t:A" contextRef="c" unitRef="u">1</i:nonFraction>'
+                           '<i:nonFraction name="t:B" contextRef="missing" unitRef="c">2</i:nonFraction>')
+        self.assertEqual(list(iter_fact_bindings(result)), [(f, None, None) for f in result["facts"]])
+        self.assertIn("missing_or_ambiguous_contextRef", result["facts"][0]["diagnostics"])
+        other = self.read('<i:nonFraction name="t:C" contextRef="u" unitRef="c">3</i:nonFraction>')
+        self.assertEqual(list(iter_fact_bindings(other)), [(other["facts"][0], None, None)])
+        other["contexts"] = result["contexts"]
+        with self.assertRaisesRegex(ValueError, "different sources"):
+            list(iter_fact_bindings(other))
 
     def test_unmarked_text_and_ambiguous_sign(self):
         text='<i:nonNumeric name="t:Label" contextRef="c">投资额</i:nonNumeric>'
