@@ -305,7 +305,7 @@ iXBRL 数值转换按 XHTML 原有大小写和命名空间解析。无法按 XML
 
 结果为 `xbrl_facts.v1` 过程候选，不直接生成 Raw、不选科目或季度、不推会计含义、分类标准类型及财务正负方向、不合并重复事实。上下文和标签可用不证明正文已完整覆盖。CLI 0 表示有事实且无逐项诊断，1 表示有诊断或无事实，2 表示输入／解析／保存失败；查看 `parser_errors` 及逐项诊断后由任务核定适用范围。只输出到本项目 `orch/workpapers/` 新文件。
 
-消费 XBRL 结果时，先处理逐项 `diagnostics`，按同一结果中的 `references` 关联实际 context／unit，再核正文的名称、行列及脚注。该入口不读取 presentation／calculation linkbase 来重建报表，不做分类标准验证；需要这些关系时按本轮具体原件另核。结构化候选与原文核验分开记录，未标记内容通过原表和清单补齐。
+对单份完整的 `read_facts` 结果调用 `xbrl.iter_fact_bindings(result)`，按原顺序只读遍历 `(fact, context, unit)`。仅关联 `references` 唯一命中且来源、定位和节点类型相符的项，缺失、歧义或不适用的项返回 `None`，事实仍保留。先检查逐项 `diagnostics`，再核正文的名称、行列及脚注。该入口不读取 presentation／calculation linkbase 来重建报表，不做分类标准验证；需要这些关系时按本轮具体原件另核。结构化候选与原文核验分开记录，未标记内容通过原表和清单补齐。
 
 `dom_path` 属于生成它的原件字节及解析方式，不能直接作为浏览器 CSS 选择器，也不能在另一个解析树上无条件求值。已取得 `source_index` 的记录用其 `record_id` 查询；复用前调用 `load_index` 核原件身份。确需重新解析节点时，保持原格式及编码，核完整来源键与命名空间，零匹配或多匹配都须处理；不把 XML 命名空间 XPath 直接交给另建的 HTML 树。原件标签、可读正文位置及图证选择器分别保存，不能只凭同名局部 ID 跨文档关联。
 

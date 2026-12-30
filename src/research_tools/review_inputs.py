@@ -1,8 +1,36 @@
 """Assemble explicit, in-memory candidates for review_pack in a new workpaper."""
+import json
 from pathlib import Path
+from uuid import UUID, uuid4
 
 from .artifacts import new_workpaper_directory, write_json_new
 from .review_pack import VERSIONS, _manifest
+
+
+def candidate_id(bindings, kind, *parts, existing_id=None):
+    """Bind a caller-confirmed identity in one task's JSON-compatible dict.
+
+    Supply existing_id on first use of a matched identity. Only omit it for
+    a new identity or one already bound here. Never key by financial value.
+    """
+    if kind not in ("entity", "source", "data", "adjustment"):
+        raise ValueError("Unknown candidate ID kind")
+    if not parts or not all(type(p) is int or isinstance(p, str) and p.strip() for p in parts):
+        raise ValueError("Identity parts must be nonblank strings or integers")
+    key = json.dumps([kind, *parts], ensure_ascii=False, separators=(",", ":"))
+    value = bindings.get(key, existing_id)
+    if existing_id is not None and existing_id != value:
+        raise ValueError("Conflicting candidate identity")
+    if value is None and key not in bindings:
+        bindings[key] = f"{kind}_{uuid4()}"
+        return bindings[key]
+    if not isinstance(value, str) or not value.startswith(kind + "_"):
+        raise ValueError("Invalid candidate ID")
+    identifier = UUID(value[len(kind) + 1:])
+    if identifier.version != 4 or value != f"{kind}_{identifier}":
+        raise ValueError("Expected a canonical UUID4")
+    bindings[key] = value
+    return value
 
 
 def write_review_inputs(output_dir, *, subject, raw_files, reported_source_ids,

@@ -39,7 +39,7 @@
 | 当前需要 | 入口 | 返回内容与下一步 |
 | --- | --- | --- |
 | 多次查找 HTML/iXBRL 或 PDF 原文 | [source_index](#原件索引与有界查询) | 建一次索引，多次按文本/属性/定位筛选；逐次核原件及解析身份 |
-| 解析具体 XBRL／iXBRL 原件 | [格式事实候选](README.md#xbrl与ixbrl格式事实) `xbrl.read_facts` | 返回来源绑定的事实、context、unit 和显式转换诊断；标签含义、选源及清单覆盖由任务核定 |
+| 解析具体 XBRL／iXBRL 原件 | [格式事实候选](README.md#xbrl与ixbrl格式事实) `xbrl.read_facts` → `iter_fact_bindings` | 逐事实关联同一原件的 context、unit，保留转换诊断；标签含义、选源及清单覆盖由任务核定 |
 | 本地 HTML 显式图证 | [HTML图证](README.md#html原件图证) `html_evidence` | 同源多区域共用浏览器；按元素或显式唯一文字标注，核可见原文及局部坐标，生成待回看图证 |
 | 识别已选数字字面量、定位显式表格跨度 | [提取机械函数](README.md#提取机械函数) `parse_number_literal / table_span_layout` | 保留原文或格子 ID，按声明格式返回数字或歧义、行列范围；任务层核财务含义 |
 | PDF 原句、单元格与事项图证 | [PDF 工具](README.md#pdf-tools) | 显式区域、字符坐标和图片；实际回看复杂表头及图证 |
@@ -124,6 +124,8 @@ PDF 建索引时改为 `--format pdf`，按需要传 `--pages 1,3-5`；ActualTex
 DOCX/XLSX 仍按实际原生格式处理，不套用 HTML/PDF 索引。新工具的机械试跑范围不替代新公司原件验证。
 
 ## 审核包机械核验
+
+按[稳定身份](../../schemas/research-data/v0.2.0/README.md#稳定身份与增量)和 [Normalize 身份](../../schemas/normalize/v0.2.0/README.md#文件与身份)核定匹配后，可用 `review_inputs.candidate_id(bindings, kind, *parts, existing_id=None)` 复用本任务 ID。以空字典起步，续跑沿用本工具同任务的 JSON 映射。`kind` 取 `entity`、`source`、`data` 或 `adjustment`，将已核身份要素按固定顺序分参数传入（非空字符串或整数，如来源 ID、原文定位和上下文），不用金额作键。首次绑定既有身份时传入 `existing_id`，新身份才留空。同键冲突时回查底稿。
 
 代表批与后续批次可共用以下入口。已有候选文件时直接用下方清单核验。三类候选从本轮内存数据组装时，提供已核主体、逐来源 Raw 包、独立核定的原披露来源 ID、配套判断、适用于这些版本的附注及公开时间依据。
 
