@@ -12,7 +12,7 @@ from bs4 import BeautifulSoup
 
 from src.tasks.financial_reports import meeting_catalog as meetings
 from src.tasks.ir_public_events import catalog
-from src.web_transcript import library, site
+from src.web_transcript import events, library, site
 
 
 class EventTests(unittest.TestCase):
@@ -233,7 +233,7 @@ class EventTests(unittest.TestCase):
     def test_reviewed_chinese_attachment_keeps_its_own_identity(self):
         args = self.meeting(attachment=True)
         args["attachment_sha256"] = args.pop("reading_sha256")
-        src = self.root / "1财报/Example/问答.md"
+        src = self.root / "1财报/Example/公司治理/2026-03-02_年度股东大会/问答.md"
         src.write_text("# 问答\n会议日期：2026-03-02。资料：中文纪要。\n正文语言：中文\n"
                        "来源：参会者提供\n\n## 全文\n\n### 未定位 A1 · 第 2 页\n\n第一段。\n\n第二段。")
         with self.assertRaisesRegex(ValueError, "中文原文"):
@@ -254,8 +254,41 @@ class EventTests(unittest.TestCase):
         self.assertIn("中文原文", (self.out / "index.html").read_text())
         library.apply(library.restyle())
         self.assertEqual(library.catalog(source="meetings")["events"][0]["status"], "同版")
+        # Listing the existing draft as a secondary reading does not replace the PDF.
+        path = self.root / meetings.CATALOG
+        data = json.loads(path.read_bytes())
+        materials = data["events"][0]["materials"]
+        draft = self.item(src, "reading")
+        materials.append(draft)
+
+        def status():
+            path.write_text(json.dumps(data))
+            (self.root / meetings.VIEW).write_bytes(meetings.render(data))
+            return library.catalog(source="meetings")["events"][0]["status"]
+
+        self.assertEqual(status(), "旧版")
+        draft["preferred"] = False
+        self.assertEqual(status(), "同版")
+        alternate = src.with_name("另一稿.md")
+        alternate.write_text("other")
+        materials.append(dict(self.item(alternate, "reading"), preferred=None, preference_basis=None))
+        self.assertEqual(status(), "待核")
+        materials.pop()
+        with self.assertRaises(ValueError):
+            events.attachment(data["events"][0], args["attachment_sha256"])
+        original = self.root / materials[0]["path"]
+        original.write_text("revised")
+        materials[0]["sha256"] = catalog.digest(original)
+        self.assertEqual(status(), "待核")
+        original.write_text("Hello")
+        materials[0]["sha256"] = catalog.digest(original)
+        self.assertEqual(status(), "同版")
+        materials.pop()
         src.write_text("changed")
-        self.assertEqual(library.catalog(source="meetings")["events"][0]["status"], "待核")
+        self.assertEqual(status(), "待核")
+        materials.append(draft)
+        draft["sha256"] = catalog.digest(src)
+        self.assertEqual(status(), "待核")
 
     def test_chinese_reading_requires_explicit_language_and_consistent_segments(self):
         self.src.write_text(self.src.read_text().replace("来源：", "正文语言：中文\n来源："))

@@ -120,7 +120,10 @@ def _recording(src, link, data, rep, continuous_audio):
     data["audioHash"] = receipt["source"]["sha256"]
     media = receipt["media"]
     fmt = media["format"]
-    ext = audio.suffix.lower()[1:]
+    ext = Path(data["audioFile"]).suffix[1:]
+    if audio.suffix.lower() == ".mpeg" and not any(
+            s.get("codec_name") == "mp3" and s["codec_type"] == "audio" for s in media["streams"]):
+        raise ValueError("仅支持实际为 MP3 的 .mpeg 录音")
     if ext not in fmt["format_name"].split(",") or not any(s["codec_type"] == "audio" for s in media["streams"]):
         raise ValueError(f"音频容器与扩展名不符：{audio.name}")
     if continuous_audio:

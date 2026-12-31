@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -376,6 +377,26 @@ Three
             self.src.write_text(text.replace(" · " + link, "\n音频：" + link + (addition or "。SHA-256：bad")))
             with self.assertRaises(ValueError):
                 self.build()
+
+    @unittest.skipUnless(shutil.which("ffprobe"), "ffprobe required for audio inspection")
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg required to generate test audio")
+    def test_mpeg_source_requires_mp3_and_keeps_original_bytes(self):
+        clip = self.src.with_name("recording.mpeg")
+        self.src.write_text(self.text.replace("## 阅读说明", "音频：[录音](recording.mpeg)\n\n## 阅读说明"))
+        for fmt in ("mp2", "mp3"):
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",
+                            "anullsrc=r=44100:cl=mono", "-t", "4", "-f", fmt, str(clip)], check=True)
+            if fmt == "mp2":
+                with self.assertRaises(ValueError):
+                    self.build()
+        library.apply(self.build())
+        report, = read(self.cfg)["reports"]
+        self.assertTrue(report["audio"].endswith(".mpeg"))
+        data = read(self.out / report["data"])
+        self.assertTrue(data["audioFile"].endswith("/audio.mp3"))
+        self.assertEqual(clip.read_bytes(), (self.out / data["audioFile"]).read_bytes())
+        with self.assertRaises(ValueError):
+            site.audio_target(report, standalone=True)
 
     @unittest.skipUnless(shutil.which("ffprobe"), "ffprobe required for audio inspection")
     def test_audio_bytes_format_duration_and_revalidation(self):

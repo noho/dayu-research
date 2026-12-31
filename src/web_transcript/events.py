@@ -158,8 +158,13 @@ def inspect(event, reports, previous, digest):
         return dict(result, reason="同场多篇，请按底本和原篇标识逐篇核对")
     bound = matches[0].get("publicEvent", {}) if len(matches) == 1 else {}
     try:
-        if "attachment_sha256" in bound and all(m["kind"] == "attachment" for m in event["materials"]):
-            text = attachment(event, bound["attachment_sha256"])
+        # A secondary listing of the bound Chinese draft is not a new edition.
+        # Keep the full catalog for normal reading selection and new bindings.
+        if "attachment_sha256" in bound and all(
+                m["kind"] == "attachment" or (m["kind"] == "reading" and m["preferred"] is False
+                and m["sha256"] == bound["chinese_sha256"]) for m in event["materials"]):
+            originals = [m for m in event["materials"] if m["kind"] == "attachment"]
+            text = attachment(dict(event, materials=originals), bound["attachment_sha256"])
         else:
             text = reading(event)
     except ValueError as exc:

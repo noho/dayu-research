@@ -70,7 +70,7 @@ def validate_config(cfg, p, *, standalone=False, project_root=None):
         inputs.update((base / report[k]).resolve() for k in ("sourceMd", "audio") if report.get(k))
         targets.extend([report["data"], report["html"]])
         if report.get("audio") and report.get("sourceMd"):
-            targets.append(audio_target(report))
+            targets.append(audio_target(report, standalone=standalone))
     seen = {str(path).casefold() for path in inputs}
     protected = [Path(str(d.resolve()).casefold()) for d in (LIBRARY, ARCHIVED_LIBRARY)]
     for name in targets:
@@ -247,8 +247,11 @@ def validate_data(data):
             raise ValueError(f"第 {n} 段起止或跳转秒数错误")
 
 
-def audio_target(rep):
+def audio_target(rep, *, standalone=False):
     suffix = Path(rep["audio"]).suffix.lower()
+    # Only the library probes the stream before copying a .mpeg source.
+    if suffix == ".mpeg" and not standalone:
+        suffix = ".mp3"
     if suffix not in AUDIO_EXTENSIONS:
         raise ValueError("不支持的音频格式 " + suffix)
     return Path(rep.get("assetDir") or "assets/" + rep["id"]) / ("audio" + suffix)
@@ -273,7 +276,7 @@ def parse_report(cfg, rep, *, for_render=False):
         if key in data and data[key] != value:
             raise ValueError("配置与稿件不符 " + key)
         data[key] = value
-    audio_rel = audio_target(rep).as_posix() if audio_src else ""
+    audio_rel = audio_target(rep, standalone=True).as_posix() if audio_src else ""
     data["audioFile"] = audio_rel
     if audio_rel:
         asset_dir = (out_dir / audio_rel).parent
