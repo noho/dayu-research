@@ -89,6 +89,7 @@ class Remediation:
         self.approval = approval
         self.synced = set()
         self.periods = set()
+        self.resolved_bindings = set()
         self.case_ids = {i for c in self.ledger['cases'].values()
                          if _documentation(c.get('basis')) and _documentation(c.get('why'))
                          for i in c['ids']}
@@ -137,18 +138,136 @@ class Remediation:
                 return
         raise ValueError('原披露值更正超出逐项核实范围')
 
-    def note(self, before, note, removed, sources=None):
+    def check_percentage_unbinding(self, ids, share):
+        bindings = {b['record_id']: b for b in share['bindings']}
+        for i in ids:
+            if bindings[i].get('measure') != 'per_share':
+                raise ValueError('非每股绑定不得解除')
+            row = self.ledger['affected'].get(i, {})
+            a, b = row.get('before'), row.get('after')
+            if (not a or not b or i not in self.case_ids
+                    or a['context']['unit'] != '元/股' or b['context']['unit'] not in ('%', '％')
+                    or b['context']['currency'] is not None or digest(a['value']) != digest(b['value'])):
+                raise ValueError('只可解除原数不变且确认为百分比的每股误绑')
+            for ctx in (a['context'], b['context']):
+                headers = ctx.get('column_headers', [])
+                comparisons = [*headers, *(d['value'] for d in ctx.get('dimensions', []))]
+                if (not any(re.search('同比|上年同期|去年同期', h) for h in headers)
+                        or any(re.search('环比|環比|qoq|quarter-over-quarter', h, re.I) for h in comparisons)):
+                    raise ValueError('须明确原表同比列，且不得混用环比')
+
+    def resolve_events(self, kept, share, note):
+        """Resolve an unknown binding only to the complete, previously checked event template."""
+        proposed = note['share_basis']['bindings']
+        if len(proposed) != len(kept):
+            raise ValueError('不得增减股份事件绑定')
+        events = [e['id'] for e in share['events']]
+        resolved = set()
+        for a, b in zip(kept, proposed):
+            if digest(a) == digest(b):
+                continue
+            i = a['record_id']
+            if (not events or a.get('reflected_event_ids', False) is not None
+                    or digest(dict(a, reflected_event_ids=events)) != digest(b)
+                    or i not in self.case_ids or not any(
+                        t.get('measure') == a['measure'] and t.get('reflected_event_ids') == events
+                        for t in kept)):
+                raise ValueError('仅可将逐项核实的未知绑定补为已验证的同类全事件口径')
+            resolved.add(i)
+        if resolved:
+            self.resolved_bindings.update(resolved)
+        return resolved
+
+    def earlier_basis(self, before, note, documents):
+        """Move a supported fiscal-quarter boundary back one quarter within the year."""
+        previous = before.get('basis_change', {})
+        old = previous.get('effective_period') or ''
+        current = note.get('basis_change', {}).get('effective_period')
+        match = re.fullmatch(r'(FY[0-9]{4}Q)([234])', old)
+        if (not match or current != match[1] + str(int(match[2]) - 1)
+                or note['summary'] == before['summary']
+                or len(note['basis']) != len(before['basis']) + 1
+                or note['basis'][:-1] != before['basis']
+                or not set(before['record_ids']) <= self.case_ids):
+            raise ValueError('口径起始季仅准按新原文前移一季并重核全部记录')
+        evidence = note['basis'][-1]
+        if not isinstance(evidence, dict) or not isinstance(evidence.get('reference'), str):
+            raise ValueError('新生效季须有具体原件定位')
+        identifier, _, locator = evidence['reference'].partition(' / ')
+        matches = [src for src in documents if src['id'] in before['source_ids']
+                   and any(ident['scheme'] in ('SEC accession/file', 'document_id', 'Local IR document_id')
+                           and ident['value'] == identifier for ident in src.get('identifiers', []))]
+        if (evidence.get('kind') != 'company_disclosure' or not _documentation(evidence.get('text'))
+                or not identifier.strip() or not locator.strip() or len(matches) != 1
+                or re.findall(r'(?<![A-Za-z0-9])FY[0-9]{4}Q[1-4](?![A-Za-z0-9])',
+                              matches[0]['title']) != [current]):
+            raise ValueError('须引用原绑定内新起始季度的披露编号及原文')
+        return dict(before, summary=note['summary'], basis=note['basis'],
+                    basis_change=dict(previous, effective_period=current))
+
+    def check_section_removal(self, note, touched, removed, sources):
+        """Retain an audited pair when only a stray cash flow section header is removed."""
+        ids = set(note['record_ids'])
+        choice = note['selection']
+        if (choice.get('kind') != 'reconciliation' or len(ids) != 2 or ids & removed
+                or len(touched) != 1 or set(choice['preferred_record_ids']) != touched
+                or not ids <= sources.keys() or len({sources[i] for i in ids}) != 1
+                or not any(ids <= set(case['ids']) and _documentation(case.get('why'))
+                           and _documentation(case.get('basis')) for case in self.ledger['cases'].values())):
+            raise ValueError('原勾稽两方须同源、共同复核且只涉及所选行')
+        row = self.ledger['affected'][next(iter(touched))]
+        a = row['before']
+        headers = a['context'].get('column_headers', [])
+        if (len(headers) < 2 or not re.fullmatch(
+                r'(?:(?:condensed|consolidated|unaudited) )*statements? of cash flows',
+                a['context'].get('statement', ''), re.I)
+                or not re.fullmatch(r'Cash flows from (operating|investing|financing) activities:', headers[-1])
+                or digest(dict(a, context=dict(a['context'], column_headers=headers[:-1]))) != digest(row['after'])):
+            raise ValueError('已有勾稽只可移除误继承的末级现金流分区标题')
+        return ids
+
+    def selection_heading(self, before, note, touched, removed):
+        """Mirror exactly one corrected parent heading without changing a prior user choice."""
+        ids = set(before['record_ids'])
+        if (before['selection'].get('kind', 'user_selection') != 'user_selection' or not touched or ids & removed
+                or not ids <= self.case_ids or before.get('source_ids') or 'share_basis' in before
+                or not any(x['kind'] == 'user_instruction' for x in before['basis'])):
+            raise ValueError('受影响的原选值须保留用户依据并逐条重核')
+        for i in touched:
+            row = self.ledger['affected'][i]
+            a, b = row['before'], row['after']
+            old = a['context'].get('dimensions', [])
+            new = b['context'].get('dimensions', [])
+            delta = [(x, y) for x, y in zip(old, new, strict=True) if x != y]
+            if (len(delta) != 1 or delta[0][0]['name'] != '分项或上级行'
+                    or digest(dict(a, context=dict(a['context'], dimensions=new))) != digest(b)):
+                raise ValueError('已选值记录只允许同步一项原表上级行')
+            x, y = delta[0]
+            source = x['value']
+            target = y['value']
+            if (not source.strip() or not target.strip() or dict(x, value=target) != y
+                    or before['scope'].count(source) != 1 or target in before['scope']
+                    or not re.search(r'(?<!\S)' + re.escape(source) + r'(?!\S)', before['scope'])
+                    or digest(dict(before, scope=before['scope'].replace(source, target))) != digest(note)):
+                raise ValueError('附注仅准原样替换同一个上级行，保留原选值及其余说明')
+        return ids
+
+    def note(self, before, note, removed, sources=None, documents=()):
         if (before['category'] not in raw_admission.LIMITATIONS
                 or 'selection' in before or not before['record_ids']):
             raise ValueError('仅准修订记录级事实限制')
         prior, current = before['record_ids'], note['record_ids']
         old, new = set(prior), set(current)
         expected = dict(before)
+        resolved = set()
         if before['source_ids']:
+            if before.get('basis_change') != note.get('basis_change'):
+                expected = self.earlier_basis(before, note, documents)
+            else:
+                expected = dict(before, scope=note['scope'], summary=note['summary'], basis=note['basis'])
             if (not sources or 'share_basis' in before or old & removed
                     or {sources.get(i) for i in prior} != set(before['source_ids'])
-                    or digest(dict(before, scope=note['scope'], summary=note['summary'],
-                                   basis=note['basis'])) != digest(note)):
+                    or digest(expected) != digest(note)):
                 raise ValueError('已有来源的记录限制须保留绑定、类别及完整来源')
             return old
         if 'share_basis' in before and new - old:
@@ -185,15 +304,24 @@ class Remediation:
                 expected['share_basis'].update(coverage_end=end, known_by=known)
         elif 'share_basis' in before:
             share = before['share_basis']
-            kept = [b for b in share['bindings'] if b['record_id'] not in removed]
-            expected['share_basis'] = dict(share, bindings=kept)
-            expected['record_ids'] = [i for i in prior if i not in removed]
+            split = old - new - removed
+            if split:
+                if old & removed:
+                    raise ValueError('撤出股份记录与解除误绑须分别核定')
+                self.check_percentage_unbinding(split, share)
+            kept = [b for b in share['bindings'] if b['record_id'] not in removed | split]
+            if split or old & removed:
+                expected['share_basis'] = dict(share, bindings=kept)
+            else:
+                resolved = self.resolve_events(kept, share, note)
+                expected['share_basis'] = dict(share, bindings=note['share_basis']['bindings'])
+            expected['record_ids'] = [i for i in prior if i not in removed | split]
         else:
             for k in ('summary', 'scope', 'basis', 'record_ids', 'category'):
                 expected[k] = note[k]
         if (digest(expected) != digest(note) or [i for i in prior if i in new] != [i for i in current if i in old]):
             raise ValueError('不得改变选值、股份事件、未撤出股份绑定或其他附注字段')
-        affected = (old ^ new) - removed
+        affected = ((old ^ new) - removed) | resolved
         self.detached.update(old - new - removed)
         if (not note['summary'].startswith(before['summary']) or note['category'] != before['category']
                 or digest(note['basis']) != digest(before['basis'])):
@@ -281,7 +409,8 @@ class Remediation:
             if 'share_basis' not in note:
                 continue
             share = note['share_basis']
-            for i in set(note['record_ids']) - set(item['before']['record_ids']):
+            linked = set(note['record_ids'])
+            for i in linked - set(item['before']['record_ids']) | (linked & self.resolved_bindings):
                 row = affected[i]['after'] if i in affected else paired[i]['before']
                 SHARES.check_record_period(row, date.fromisoformat(share['coverage_start']),
                                            date.fromisoformat(share['coverage_end']),
@@ -309,10 +438,26 @@ def _fields(old, new, remedy=None):
     return sorted(fields)
 
 
-def _raw_delta(old, new, actual, remedy=None):
+def _published_day(old, new, public_by):
+    """Only complete a missing day. All record identities depend on the source."""
+    day = new['source']['published_at']
+    if (old['source']['published_at'] is not None or not isinstance(day, str)
+            or not public_by or date.fromisoformat(day).isoformat() != day
+            or date.fromisoformat(day) > date.fromisoformat(public_by)
+            or not old['records']
+            or digest(dict(old, source=dict(old['source'], published_at=day))) != digest(new)):
+        raise ValueError('发布日期仅准凭证据补空，不得晚于原公开上界或同时改写本包其他内容')
+
+
+def _raw_delta(old, new, actual, remedy=None, public_by=None):
     frozen_records.check_update(old, new)
     if digest(dict(old, records=[])) != digest(dict(new, records=[])):
-        raise ValueError('不得更换主体、来源或包元数据')
+        if not remedy:
+            raise ValueError('不得更换主体、来源或包元数据')
+        _published_day(old, new, public_by)
+        for row in old['records']:
+            actual['fields'][row['id']] = ['source.published_at']
+        return
     before = {r['id']: r for r in old['records']}
     after = {r['id']: r for r in new['records']}
     remaining = [i for i in before if i in after]
@@ -333,27 +478,93 @@ def _raw_delta(old, new, actual, remedy=None):
         raise ValueError('不得重写无变化的原披露文件')
 
 
-def _notes_delta(old, new, actual, sources, remedy=None):
+def _comparable_pair(ledger, ids, preferred, explanation):
+    # Date-only rechecks are verified by raw(), the other rows by finish().
+    rows = {}
+    for i in ids:
+        entry = ledger['unchanged_limitations'].get(i) or ledger.get('affected', {}).get(i)
+        if not entry or not entry.get('before'):
+            return False
+        rows[i] = entry['before']
+    a, b = rows[preferred], rows[next(iter(ids - {preferred}))]
+    x, y = a['context'], b['context']
+    if any(x.get(key) != y.get(key) for key in ('unit', 'currency')):
+        return False
+    p, q = x['period'], y['period']
+    if ((p.get('instant') and p['instant'] == q.get('instant'))
+            or (p.get('start') and p.get('end') and p['start'] == q.get('start') and p['end'] == q.get('end'))):
+        return True
+    # An earlier instant tag can contradict a dated initial recognition row.
+    # Preserve both tags. Require a single closing day, equal amounts, the
+    # explicit date on both original passages and both dates in the decision.
+    day = p.get('instant') or (p.get('start') if p.get('start') == p.get('end') else None)
+    other = q.get('instant')
+    if (not day or not other or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', day)
+            or not other < day or day not in explanation or other not in explanation
+            or x.get('scale') != y.get('scale') or a['value'].get('kind') != 'decimal'
+            or a['value'].get('decimal') != b['value'].get('decimal')):
+        return False
+    d = date.fromisoformat(day)
+    stamp = f'{d:%B} {d.day}, {d.year}'
+    return (any(stamp in text for text in x.get('source_notes', []))
+            and any(f'initial recognition ({stamp})' in text for text in y.get('source_notes', [])))
+
+
+def _reconciliation(note, sources, remedy, protected):
+    ids = set(note['record_ids'])
+    decision = note['selection']
+    preferred = decision.get('preferred_record_ids', [])
+    if (not remedy or decision.get('kind') != 'reconciliation'
+            or len(ids) != 2 or len(preferred) != 1 or preferred[0] not in ids
+            or ids & protected or not ids <= remedy.case_ids
+            or not ids <= sources.keys() or len({sources[i] for i in ids}) != 1
+            or not {'company_disclosure', 'review_conclusion'} <= {b['kind'] for b in note['basis']}
+            or not any(ids <= set(case['ids']) and _documentation(case.get('why'))
+                       and _documentation(case.get('basis')) for case in remedy.ledger['cases'].values())):
+        raise ValueError('仅可新增同一来源、同一勾稽事项的两条竞争记录选值，须保留原值及已有决定')
+    if not _comparable_pair(remedy.ledger, ids, preferred[0], decision.get('explanation', '')):
+        raise ValueError('不得将独立期间或不同单位的披露作为同一事项勾稽选值')
+    protected.update(ids)
+
+
+def _notes_delta(old, new, actual, sources, remedy=None, documents=()):
     frozen_records.check_update(old, new)
     prior, notes = old['notes'], new['notes']
     if len(notes) < len(prior) or digest(dict(old, notes=notes)) != digest(new):
         raise ValueError('不得删除附注、改动覆盖以外的附注包信息')
     affected = set()
     removed = set(actual['withdrawals'])
-    modified = set(actual['fields'])
+    # Rechecking the source day changes the Raw digest but leaves the row intact.
+    modified = {i for i, fields in actual['fields'].items() if fields != ['source.published_at']}
+    protected = modified | set(actual.get('additions', {}))
+    protected.update(i for n in prior if 'selection' in n for i in n['record_ids'])
     for index, note in enumerate(notes):
         before = prior[index] if index < len(prior) else None
         ids = note['record_ids']
-        if 'selection' in note and modified.intersection(ids):
-            raise ValueError('本次更正涉及有效选值，须另行审核')
+        if before and 'selection' in before and modified.intersection(before['record_ids']):
+            touched = modified.intersection(before['record_ids'])
+            if remedy and digest(before) == digest(note):
+                affected.update(remedy.check_section_removal(note, touched, removed, sources))
+                continue
+            if (not remedy or digest(remedy.ledger['notes'].get(note['id']))
+                    != digest(dict(before=before, after=note))):
+                raise ValueError('本次更正涉及有效选值，须另行审核')
+            affected.update(remedy.selection_heading(
+                before, note, touched, removed))
+            actual['notes'][note['id']] = digest(note)
+            continue
         if before and digest(before) == digest(note):
             continue
-        if note['category'] not in raw_admission.LIMITATIONS or 'selection' in note or not ids:
+        if 'selection' in note:
+            if before:
+                raise ValueError('不得更改已有选值')
+            _reconciliation(note, sources, remedy, protected)
+        if note['category'] not in raw_admission.LIMITATIONS or not ids:
             raise ValueError('仅允许逐记录事实限制及其绑定')
         if remedy and digest(remedy.ledger['notes'].get(note['id'])) != digest(dict(before=before, after=note)):
             raise ValueError('附注前后明细不符')
         if remedy and before:
-            extra = remedy.note(before, note, removed, sources)
+            extra = remedy.note(before, note, removed, sources, documents)
         elif before:
             retained = [i for i in before['record_ids'] if i not in removed]
             extra = ids[len(retained):]
@@ -377,7 +588,7 @@ def _notes_delta(old, new, actual, sources, remedy=None):
         else:
             if note['source_ids'] or set(note) - {
                     'id', 'category', 'record_ids', 'source_ids', 'summary', 'scope',
-                    'basis', 'review_ref', 'basis_change'}:
+                    'basis', 'review_ref', 'basis_change', 'selection'}:
                 raise ValueError('新增附注仅准记录级事实限制')
             extra = ids
         affected.update(extra)
@@ -550,7 +761,7 @@ def _paired_judgments(old, new, actual, remedy, entries):
     return dropped, retained
 
 
-def _normalize_delta(old, new, actual, review, approval, remedy=None):
+def _normalize_delta(old, new, actual, review, approval, remedy=None, dated=None):
     """All directly affected judgments are rechecked, including quoted Raw IDs."""
     changed = actual['fields'].keys()
     removed = set(actual['withdrawals'])
@@ -572,12 +783,16 @@ def _normalize_delta(old, new, actual, review, approval, remedy=None):
             raise ValueError('Normalize 仍引用撤出的原披露')
         touched = refs & changed
         modified = old is not new and digest(a) != digest(b)
-        if touched or (modified and remedy):
+        dates = {s['source_id'] for s in a['sources']} & dated.keys() if dated else set()
+        if touched or dates or (modified and remedy):
             affected.add(a['id'])
             entry = entries.get(a['id'])
-            if (not entry or entry['approval_ref'] != approval or
-                    not touched <= {d['record_id'] for d in entry['raw_dependencies']}):
+            dependencies = {d['record_id'] for d in entry['raw_dependencies']} if entry else set()
+            if (not entry or entry['approval_ref'] != approval or not touched <= dependencies
+                    or any(dependencies.isdisjoint(dated[sid]) for sid in dates)):
                 raise ValueError('缺少与变更披露对应的 Normalize 依赖核验')
+            if remedy and not modified:
+                remedy.check_decision(b, a)
         if modified:
             if remedy and remedy.judgment(a, b, {d['record_id'] for d in entry['raw_dependencies']}):
                 synced += 1
@@ -635,6 +850,7 @@ def plan(root, previous, approval, update, read_candidate, read_file):
     reported = previous['raw_admission']['reported_sources']
     actual = dict(fields={}, withdrawals={}, additions={}, notes={})
     old_norm = docs.get(norm)
+    dated = {}
     for name, spec in replacements.items():
         candidate = raw_admission.loads_json(read_candidate(spec))
         if name.startswith(company + '/'):
@@ -645,7 +861,10 @@ def plan(root, previous, approval, update, read_candidate, read_file):
                 raise ValueError('仅允许已核原披露且原覆盖匹配的来源')
             if remedy:
                 remedy.raw(name, packet, candidate, before[name])
-            _raw_delta(packet, candidate, actual, remedy)
+            upper = next((s['public_by'] for s in prior['source_availability'] if s['source_id'] == sid), None)
+            _raw_delta(packet, candidate, actual, remedy, upper)
+            if packet['source']['published_at'] != candidate['source']['published_at']:
+                dated[sid] = {r['id'] for r in packet['records']}
             coverage[sid]['content_sha256'] = spec['sha256']
         docs[name] = candidate
         hashes[name] = spec['sha256']
@@ -657,14 +876,16 @@ def plan(root, previous, approval, update, read_candidate, read_file):
     else:
         sources = {r['id']: p['source']['id'] for k, p in docs.items() if k.startswith(company + '/')
                    for r in p['records']}
-        scoped = changed | _notes_delta(prior, docs[notes], actual, sources, remedy)
+        documents = [p['source'] for k, p in docs.items()
+                     if k.startswith(company + '/') and p['source']['id'] in reported]
+        scoped = changed | _notes_delta(prior, docs[notes], actual, sources, remedy, documents)
     if (br != actual or not any(actual.values()) or review.get('subject_id') != prior['subject']['id']
             or {e['id'] for e in review['records']} != scoped
             or any(e['approval_ref'] != approval or e['disposition'] != 'save' for e in review['records'])):
         raise ValueError('本批实际变动、附注与逐条批准范围不符')
     synced = 0
     if norm in before:
-        synced = _normalize_delta(old_norm, docs[norm], actual, nr, approval, remedy)
+        synced = _normalize_delta(old_norm, docs[norm], actual, nr, approval, remedy, dated)
     result = dict(base_transaction_id=previous['transaction_id'], base_files_sha256=digest(before),
                   base_raw=previous['raw_admission'], base_normalize=previous.get('normalize_admission'),
                   dependency_review=update['dependency_review'], review_sha256=digest(review),

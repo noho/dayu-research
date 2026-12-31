@@ -284,6 +284,10 @@ class PublishedCompany:
             cell.notes.append({**conversion,'kind':'scale_conversion','record_id':rid})
         if scale <= 0:
             raise ValueError('数量级必须为正')
+        # Preserve percentage points through the sign step. The final ratio
+        # conversion records the hundredth once, including an explicit 0.01 scale.
+        if unit == 'ratio' and percent_unit and scale == decimal('0.01'):
+            scale = decimal('1')
         value = decimal(record['value']['decimal'])
         original_value = product(value, scale)
         conversion = None
@@ -346,7 +350,7 @@ class PublishedCompany:
         if unit == 'ratio' and percent_unit:
             raw_percent = deepcopy(cell)
             raw_percent.unit, raw_percent.label = 'number', (record.get('label') or '原披露百分数') + '（%）'
-            calculation_step(cell, 'scale', [raw_percent], divisor='100')
+            calculation_step(cell, 'scale', [raw_percent], factor='0.01')
             cell.value = product(cell.value,'0.01')
             cell.origin = 'derived'
             cell.formula = ((raw_percent.formula + '，再除以100') if raw_percent.origin == 'derived'

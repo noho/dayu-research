@@ -34,6 +34,25 @@ def check_worksheet_arithmetic(cells, check):
                 check(not cell.get('effect_amounts'),'ratio_has_no_money_bridge',ref)
 
 
+def _percent_operand(step, record_id, points, decrease):
+    """Verify the nested reported percentage, including a separate sign step."""
+    def operand(calc, factor, expected):
+        ops = calc.get('operands', [])
+        if (calc.get('operation') != 'scale' or calc.get('factor') != factor
+                or len(ops) != 1 or not isinstance(ops[0], dict)):
+            return None
+        item = ops[0]
+        if (item.get('reference') or item.get('unit') != 'number'
+                or item.get('currency') is not None or item.get('value') is None):
+            return None
+        return item if Decimal(item['value']) == expected else None
+
+    first = operand(step, '0.01', points)
+    if first and decrease and points:
+        first = operand(first.get('calculation') or {}, '-1', -points)
+    return bool(first and not first.get('calculation') and first.get('source_ids') == [record_id])
+
+
 def inspect(g,table,series):
     failures=[];counts=Counter();equations=[]
     def quantum(ref):
@@ -70,12 +89,20 @@ def inspect(g,table,series):
                 if conversion:
                     receipt = dict(kind='scale_conversion', record_id=record['id'], **conversion)
                     check(any(table.evidence[key] == receipt for key in cell['notes']), 'scale_conversion', bid)
-                expected=Decimal(raw['decimal'])*Decimal(conversion['factor'] if conversion else context['scale'])
-                if str(context['unit']).strip().casefold() in ('%','％','percent','percentage','百分比'):expected/=100
+                scale = Decimal(conversion['factor'] if conversion else context['scale'])
+                expected = Decimal(raw['decimal']) * scale
+                sign = 'signed'
                 if bid in g.growth_bindings:
                     sign=selected['metadata']['issuer_yoy']['sign']
                     check(sign=='signed' or expected>=0,'growth_magnitude',bid)
                     if sign=='decrease':expected=-expected
+                if (cell['unit'] == 'ratio'
+                        and str(context['unit']).strip().casefold() in ('%', '％', 'percent', 'percentage', '百分比')):
+                    if scale != Decimal('0.01'):
+                        expected /= 100
+                    check(cell.get('origin') == 'derived' and _percent_operand(
+                        cell.get('calculation') or {}, record['id'], expected * 100, sign == 'decrease'),
+                        'reported_percent_conversion', bid)
                 check(Decimal(cell['value'])==expected,'reported_amount',bid)
             elif raw['kind']!='decimal':check(cell['value'] is None,'non_numeric_preserved',bid)
         for tid,cell in g.own.items():
