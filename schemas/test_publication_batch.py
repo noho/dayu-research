@@ -772,3 +772,264 @@ class DuplicateReviewTests(unittest.TestCase):
         self.assertFalse(pub.publication_batch._quarter_to_year(year, year))
         self.assertFalse(pub.publication_batch._quarter_to_year(quarter, dict(year, start='2024-07-01')))
         self.assertFalse(pub.publication_batch._quarter_to_year(quarter, dict(year, end='2024-12-30')))
+
+
+class VerifiedSourceChanges(unittest.TestCase):
+    def test_missing_publication_day_rebinds_all_records(self):
+        packet = dict(source=dict(id='sid', published_at=None), records=[dict(id=i) for i in ('a', 'b')])
+        fixed = dict(packet, source=dict(packet['source'], published_at='2025-07-24'))
+        actual = dict(fields={})
+        delta = pub.publication_batch._raw_delta
+        delta(packet, fixed, actual, object(), '2025-07-25')
+        self.assertEqual(actual['fields'], {i: ['source.published_at'] for i in ('a', 'b')})
+        for old, new, upper in [(packet, fixed, None), (packet, fixed, '2025-07-23'),
+                                (packet, dict(fixed, records=[]), '2026-01-01'),
+                                (packet, dict(fixed, source=dict(fixed['source'], id='x')), '2026-01-01'),
+                                (dict(packet, source=dict(id='sid', published_at='2025-07-21')),
+                                 fixed, '2026-01-01')]:
+            with self.assertRaises(ValueError):
+                delta(old, new, actual, object(), upper)
+        with self.assertRaises(ValueError):
+            delta(packet, fixed, actual)
+
+    def test_reconciliation_preserves_prior_decisions(self):
+        reconcile = pub.publication_batch._reconciliation
+        ledger = dict(cases={'x': dict(ids=['a', 'b'], why='相加相符', basis='附注')})
+        helper = pub.publication_batch.Remediation.__new__(pub.publication_batch.Remediation)
+        ledger['unchanged_limitations'] = {i: dict(before=dict(context=dict(
+            period=dict(instant='2025-06-30'), unit='USD'))) for i in ('a', 'b')}
+        helper.ledger, helper.case_ids = ledger, {'a', 'b'}
+        note = dict(record_ids=['a','b'], basis=[dict(kind='review_conclusion'), dict(kind='company_disclosure')],
+                    selection=dict(kind='reconciliation', preferred_record_ids=['a']))
+        sources = dict(a='s', b='s')
+        blocked = set()
+        reconcile(note, sources, helper, blocked)
+        other = ledger['unchanged_limitations']['b']['before']['context']
+        other['period']['instant'] = '2024-06-30'
+        with self.assertRaises(ValueError):
+            reconcile(note, sources, helper, set())
+        other['period']['instant'] = '2025-06-30'
+        for n, links, guard in [(note, sources, blocked), (note, dict(sources, b='t'), set()),
+                                (dict(note,basis=[]), sources, set()),
+                                (dict(note,selection=dict(kind='user_selection',preferred_record_ids=['b'])),
+                                 sources, set())]:
+            with self.assertRaises(ValueError):
+                reconcile(n, links, helper, guard)
+
+    def test_unknown_share_template_cannot_replace_a_decided_event(self):
+        h = pub.publication_batch.Remediation.__new__(pub.publication_batch.Remediation)
+        h.case_ids, h.resolved_bindings = {'x'}, set()
+        template = dict(record_id='t', measure='shares', reflected_event_ids=['E'])
+        old = dict(template, record_id='x', reflected_event_ids=None)
+        fixed = dict(template, record_id='x')
+        current = dict(share_basis=dict(bindings=[template, fixed]))
+        share = dict(events=[dict(id='E')])
+        self.assertEqual(h.resolve_events([template, old], share, current), {'x'})
+        for invalid in (dict(old, reflected_event_ids=[]), dict(old, measure='per_share')):
+            with self.assertRaises(ValueError):
+                h.resolve_events([template, invalid], share, current)
+
+    def test_percentage_misclassification_requires_same_value(self):
+        h = pub.publication_batch.Remediation.__new__(pub.publication_batch.Remediation)
+        old = dict(value='8.8', context=dict(unit='元/股', column_headers=['同比']))
+        new = dict(value='8.8', context=dict(unit='%', currency=None, column_headers=['比上年同期增减']))
+        h.ledger = dict(affected=dict(x=dict(before=old, after=new)))
+        h.case_ids = {'x'}
+        share = dict(bindings=[dict(record_id='x', measure='per_share')])
+        h.check_percentage_unbinding({'x'}, share)
+        for headers in (['环比'], [], ['同比', 'QoQ']):
+            old['context']['column_headers'] = headers
+            with self.assertRaises(ValueError):
+                h.check_percentage_unbinding({'x'}, share)
+        old['context']['column_headers'] = ['同比']
+        new['value'] = '8.7'
+        with self.assertRaises(ValueError):
+            h.check_percentage_unbinding({'x'}, share)
+
+
+class ExistingNoteCorrections(unittest.TestCase):
+    def setUp(self):
+        self.batch = pub.publication_batch
+        self.helper = self.batch.Remediation.__new__(self.batch.Remediation)
+        self.helper.case_ids = {'a', 'b'}
+        self.instruction = dict(kind='user_instruction', text='保留选择', reference='原批准')
+        self.old = dict(id='n', source_ids=[], record_ids=['a', 'b'], scope='表内 旧标题 小计',
+                        summary='原文', category=None, basis=[self.instruction],
+                        selection=dict(kind='user_selection', preferred_record_ids=['b']))
+        self.new = dict(self.old, scope='表内 新标题 小计')
+        def row(title):
+            return dict(label='小计', value={'decimal': '20'}, context=dict(
+                dimensions=[dict(name='分项或上级行', value=title)]))
+        self.helper.ledger = dict(affected={'a': dict(before=row('旧标题'), after=row('新标题'))})
+
+    def delta(self, new, remedy=True):
+        self.helper.ledger['notes'] = {'n': dict(before=self.old, after=new)}
+        actual = dict(notes={}, fields={'a': ['context.dimensions']}, withdrawals={})
+        with patch.object(self.batch.frozen_records, 'check_update'):
+            ids = self.batch._notes_delta(dict(notes=[self.old]), dict(notes=[new]),
+                                          actual, {}, self.helper if remedy else None)
+        self.assertEqual(actual['notes'], {'n': digest(new)})
+        return ids
+
+    def test_heading_change_keeps_decision_and_requires_both_records(self):
+        self.assertEqual(self.delta(self.new), {'a', 'b'})
+        with self.assertRaises(ValueError):
+            self.delta(self.new, False)
+        for wrong in [self.old, dict(self.new, scope='另改范围'),
+                      dict(self.new, selection=dict(self.old['selection'], preferred_record_ids=['a'])),
+                      dict(self.new, basis=[]), dict(self.new, summary='另改结论')]:
+            with self.assertRaises(ValueError):
+                self.delta(wrong)
+        self.helper.case_ids = {'a'}
+        with self.assertRaises(ValueError):
+            self.delta(self.new)
+        self.helper.case_ids.add('b')
+        self.helper.ledger['affected']['a']['after']['value']['decimal'] = '21'
+        with self.assertRaises(ValueError):
+            self.delta(self.new)
+
+    def test_basis_start_requires_earlier_quarter_evidence(self):
+        old = dict(self.old, source_ids=['s'], category='其他使用限制',
+                   basis_change=dict(effective_period='FY2026Q2', historical_recast='no'))
+        del old['selection']
+        proof = dict(kind='company_disclosure', text='第一季度原文', reference='doc-1 / ARR')
+        revised = dict(old, basis=[self.instruction, proof], summary='首季已适用',
+                       basis_change=dict(old['basis_change'], effective_period='FY2026Q1'))
+        src = dict(id='s', title='Issuer FY2026Q1 statement', identifiers=[dict(scheme='document_id', value='doc-1')])
+        def check(note, document):
+            return self.helper.note(old, note, set(), {'a': 's', 'b': 's'}, [document])
+        self.assertEqual(check(revised, src), {'a', 'b'})
+        for wrong in [dict(revised, basis=[proof]), dict(revised, basis=[self.instruction, self.instruction]),
+                      dict(revised, basis_change=dict(revised['basis_change'], historical_recast='yes')),
+                      dict(revised, scope='改变范围'), dict(revised, basis_change=dict(effective_period='FY2025Q1'))]:
+            with self.assertRaises(ValueError):
+                check(wrong, src)
+        for unrelated in [dict(src, id='t'), dict(src, title='FY2026Q2'), dict(src, identifiers=[]),
+                          dict(src, title='FY2026Q2 (比较 FY2026Q1)'),
+                          dict(src, identifiers=[dict(scheme='ticker', value='doc-1')])]:
+            with self.assertRaises(ValueError):
+                check(revised, unrelated)
+
+    def test_reconciled_header_removal_preserves_pair(self):
+        self.helper.ledger['cases'] = {'1': dict(ids=['a', 'b'], basis='原表', why='逐项加总')}
+        a = self.helper.ledger['affected']['a']
+        ctx = a['before']['context']
+        ctx.update(statement='Statements of Cash Flows',
+                   column_headers=['2024', 'Cash flows from operating activities:'])
+        a['after'] = dict(a['before'], context=dict(ctx, column_headers=['2024']))
+        note = dict(self.old, selection=dict(kind='reconciliation', preferred_record_ids=['a']))
+        def check(same='s', touched=frozenset({'a'}), removed=frozenset()):
+            return self.helper.check_section_removal(note, touched, removed, {'a':'s', 'b':same})
+        self.assertEqual(check(), {'a', 'b'})
+        for kw in [dict(same='other'), dict(touched={'b'}), dict(removed={'b'})]:
+            with self.assertRaises(ValueError):
+                check(**kw)
+        a['after']['context']['column_headers'] = ['2023']
+        with self.assertRaises(ValueError):
+            check()
+        a['after']['context']['column_headers'] = ['2024']
+        ctx['column_headers'][1] = '2025'
+        with self.assertRaises(ValueError):
+            check()
+
+
+    def test_implicit_selection_and_heading_boundaries(self):
+        self.old['selection'].pop('kind')
+        self.assertEqual(self.delta(self.new), {'a', 'b'})
+        self.old['scope'] = '表内 旧标题增长率'
+        with self.assertRaises(ValueError):
+            self.delta(dict(self.new, scope='表内 新标题增长率'))
+
+    def test_publication_date_rechecks_cross_packet_sources(self):
+        record = dict(id='j', target_record_id='other', sources=[dict(source_id='src')], note='原文',
+                      adjust=False, fact_status='gap', item='a', direction=None, amount=None,
+                      period={}, review_ref='p')
+        package = dict(records=[record])
+        actual = dict(fields={'one': ['source.published_at']}, withdrawals={})
+        decision = dict(target='other', sources=record['sources'], basis='原文', category='retain_gap',
+                        prior={}, current={}, item='a', amount=None, direction=None, review='p')
+        self.helper.decisions = dict(review={'j': decision})
+        def check(*ids):
+            review = dict(records=[dict(id='j', approval_ref='u', raw_dependencies=[
+                dict(record_id=i) for i in ids])]) if ids else None
+            return self.batch._normalize_delta(package, package, actual, review, 'u', self.helper, {'src': {'one'}})
+        for ids in ((), ('other',)):
+            with self.assertRaises(ValueError):
+                check(*ids)
+        self.assertEqual(check('other', 'one'), 0)
+        decision['category'] = 'adjust_complete'
+        with self.assertRaises(ValueError):
+            check('other', 'one')
+
+    def test_same_closing_fact_with_conflicting_instant_tag(self):
+        when, prior = '2025-12-18', '2025-06-30'
+        def row(period, text):
+            return dict(before=dict(value=dict(kind='decimal', decimal='58'),
+                                    context=dict(period=period, source_notes=[text],
+                                                 unit='USD', currency='USD', scale='1000000')))
+        a = row(dict(start=when, end=when), 'On December 18, 2025, the transaction closed.')
+        b = row(dict(instant=prior), 'Balance at initial recognition (December 18, 2025)')
+        ledger = dict(unchanged_limitations=dict(a=a, b=b))
+        def check(explanation=when + ' 交割，非 ' + prior):
+            return self.batch._comparable_pair(ledger, {'a', 'b'}, 'a', explanation)
+        self.assertTrue(check())
+        self.assertFalse(check(when))
+        b['before']['value']['decimal'] = '57'
+        self.assertFalse(check())
+        b['before']['value']['decimal'] = '58'
+        b['before']['context']['source_notes'] = ['Comparative period closing balance']
+        self.assertFalse(check())
+
+    def test_reconciled_header_requires_cash_flow_statement(self):
+        self.helper.ledger['cases'] = {'1': dict(ids=['a', 'b'], basis='原表', why='分项相加')}
+        a = self.helper.ledger['affected']['a']
+        ctx = a['before']['context']
+        ctx.update(statement='Note 12: Discounted cash flows used for impairment',
+                   column_headers=['2024', 'Cash flows from investing activities:'])
+        a['after'] = dict(a['before'], context=dict(ctx, column_headers=['2024']))
+        note = dict(self.old, selection=dict(kind='reconciliation', preferred_record_ids=['a']))
+        with self.assertRaises(ValueError):
+            self.helper.check_section_removal(note, {'a'}, set(), {'a': 's', 'b': 's'})
+
+
+    def test_date_recheck_is_not_a_row_edit(self):
+        old = dict(notes=[self.old])
+        actual = dict(notes={}, fields={'a': ['source.published_at']}, withdrawals={})
+        with patch.object(self.batch.frozen_records, 'check_update'):
+            self.assertEqual(self.batch._notes_delta(old, old, actual, {}, self.helper), set())
+            actual['fields']['b'] = ['source.published_at']
+            actual['fields']['a'] = ['context.dimensions']
+            self.helper.ledger['notes'] = {'n': dict(before=self.old, after=self.new)}
+            self.assertEqual(self.batch._notes_delta(old, dict(notes=[self.new]),
+                                                    actual, {}, self.helper), {'a', 'b'})
+
+    def test_only_existing_records_can_be_reconciled_on_a_date_recheck(self):
+        note = dict(self.old, category='其他使用限制',
+                    basis=[dict(kind='review_conclusion'), dict(kind='company_disclosure')],
+                    selection=dict(kind='reconciliation', preferred_record_ids=['a']))
+        row = dict(context=dict(period=dict(instant='2025-06-30'), unit='USD'))
+        self.helper.ledger = dict(unchanged_limitations={},
+                                  affected={i: dict(before=row, after=row) for i in ('a', 'b')},
+                                  notes={'n': dict(before=None, after=note)},
+                                  cases={'c': dict(ids=['a', 'b'], basis='原披露', why='两表相符')})
+        actual = dict(notes={}, fields={i: ['source.published_at'] for i in ('a', 'b')}, withdrawals={})
+        def check():
+            with patch.object(self.batch.frozen_records, 'check_update'):
+                return self.batch._notes_delta(dict(notes=[]), dict(notes=[note]),
+                                               actual, {'a': 's', 'b': 's'}, self.helper)
+        self.assertEqual(check(), {'a', 'b'})
+        actual['additions'] = {'b': 'new'}
+        del actual['fields']['b']
+        with self.assertRaises(ValueError):
+            check()
+        actual['additions'].clear()
+        self.helper.ledger['affected'].pop('b')
+        with self.assertRaises(ValueError):
+            check()
+
+    def test_missing_quarter_or_heading_rejected(self):
+        with self.assertRaises(ValueError):
+            self.helper.earlier_basis(dict(self.old, basis_change=dict(effective_period=None)), self.new, [])
+        self.helper.ledger['affected']['a']['before']['context'].pop('dimensions')
+        with self.assertRaises(ValueError):
+            self.delta(self.new)

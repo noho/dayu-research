@@ -101,3 +101,77 @@ class ReadBindingTests(unittest.TestCase):
         self.meta.update(scale='1000000', scale_conversion=dict(self.conversion, reported_scale='1000000'))
         with self.assertRaisesRegex(ValueError, '已是数值'):
             config.validate_mapping(self.mapping)
+
+    def test_percent_scale_is_applied_once(self):
+        from decimal import Decimal
+        from ..reader import PublishedCompany
+        reader = object.__new__(PublishedCompany)
+        reader.reported = {'report'}
+        reader.notes = {'notes': []}
+        reader.notes_errors = []
+        reader.paths = {'report': 'test.json'}
+        reader.timezone, reader.as_of = 'Asia/Shanghai', '2026-12-01'
+        period = dict(start='2025-01-01', end='2025-03-31')
+        source = dict(id='report', published_at='2025-04-01')
+        binding = dict(record_id='id', selection_basis='同列', comparability='合并')
+        for scale, unit, literal in [('0.01', '%', '46.5'), ('0.010', '％', '46.5'),
+                                     ('1', 'percent', '46.5'), ('1', 'ratio', '0.465'),
+                                     (None, '%', '46.5')]:
+            with self.subTest(scale=scale, unit=unit):
+                context = dict(unit=unit, scale=scale, currency=None, period=period)
+                record = dict(context=context, label='毛利率', id='id', origin='source',
+                              value=dict(kind='decimal', decimal=literal, raw=literal))
+                reader.records = {'id': (record, source)}
+                def read(spec):
+                    return reader.read(spec, period, unit='ratio', currency=None, kind='number')
+                cell = read(binding)
+                if scale is None:
+                    self.assertEqual(cell.reason, 'incomparable')
+                    cell = read(dict(binding, scale_conversion=dict(
+                        reported_scale=None, factor='0.01', basis='原表按百分数列示')))
+                self.assertEqual(cell.value, Decimal('0.465'))
+                self.assertEqual(cell.sources[0]['context']['scale'], scale)
+                if unit != 'ratio':
+                    self.assertEqual(cell.origin, 'derived')
+                    self.assertEqual(cell.calculation['factor'], '0.01')
+                    self.assertEqual(Decimal(cell.calculation['operands'][0]['value']), Decimal('46.5'))
+                    self.assertIn('100', cell.formula)
+                else:
+                    self.assertEqual(cell.origin, 'source')
+                    self.assertIsNone(cell.calculation)
+
+
+    def test_nested_percent_audit_requires_source_value_and_sign(self):
+        from types import SimpleNamespace
+        from ..reader import PublishedCompany
+        reader = object.__new__(PublishedCompany)
+        reader.reported = {'s'}
+        reader.notes, reader.notes_errors, reader.paths = {'notes': []}, [], {'s': 'file.json'}
+        reader.timezone, reader.as_of = 'Asia/Shanghai', '2026-12-01'
+        period = dict(start='2025-01-01', end='2025-03-31')
+        rid = 'data_test'
+        record = dict(id=rid, origin='source', label='毛利率',
+                      context=dict(unit='%', scale='0.01', currency=None, period=period),
+                      value=dict(kind='decimal', decimal='46.5', raw='46.5%'))
+        reader.records = {rid: (record, dict(id='s', published_at='2025-04-01'))}
+        for sign in ['signed', 'decrease']:
+            meta = dict(issuer_yoy=dict(comparison='同比', sign=sign), sign_meaning='按披露方向')
+            binding = dict(meta, record_id=rid, selection_basis='原表', comparability='合并')
+            result = reader.read(binding, period, unit='ratio', currency=None, kind='number', reported_growth=True)
+            table = Table()
+            table.source('ref', result)
+            b = dict(selected_record_id=rid, candidates=[dict(record_id=rid, metadata=meta)])
+            g = SimpleNamespace(reader=reader, links={'b': dict(reference='ref')}, own={},
+                                growth_bindings={'b'}, mapping=dict(bindings={'b': b}))
+            def audit():
+                return [v['check'] for v in inspect(g, table, {})['arithmetic_failures']]
+            self.assertEqual(audit(), [])
+            ops = table.cells['ref']['calculation']['operands']
+            leaf = ops[0] if sign == 'signed' else ops[0]['calculation']['operands'][0]
+            leaf['source_ids'] = ['data_wrong']
+            self.assertIn('reported_percent_conversion', audit())
+            leaf['source_ids'] = [rid]
+            ops[0]['value'] = '999'
+            self.assertIn('reported_percent_conversion', audit())
+            ops.clear()
+            self.assertIn('reported_percent_conversion', audit())
