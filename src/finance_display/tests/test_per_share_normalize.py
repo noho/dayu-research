@@ -59,6 +59,31 @@ class PerShareNormalizeTests(unittest.TestCase):
         self.binding['reflected_event_ids'] = None
         self.assertEqual(self.read().reason, 'share_basis_gap')
 
+    def test_renminbi_units_preserve_the_disclosed_denominator(self):
+        self.context['currency'] = self.amount['currency'] = 'CNY'
+        for raw, adjustment in [('RMB/share', 'RMB/share'), ('RMB/ADS', 'RMB/ADS'),
+                                ('RMB/share', 'CNY per share'), ('CNY/ADS', 'RMB/ADS')]:
+            with self.subTest(raw=raw, adjustment=adjustment):
+                self.context['unit'], self.amount['unit'] = raw, adjustment
+                cell = self.reader.read(self.request, self.period, unit='per_share',
+                                        currency='CNY', kind='per_share')
+                self.assertEqual(cell.value, Decimal('0.96'))
+                self.assertEqual(cell.sources[0]['context']['unit'], raw)
+                self.assertEqual(self.amount['unit'], adjustment)
+
+    def test_ads_and_ordinary_share_adjustments_cannot_be_interchanged(self):
+        self.context['currency'] = self.amount['currency'] = 'CNY'
+        for raw, adjustment in [('RMB/ADS', 'RMB/share'), ('CNY/share', 'CNY/ADS'),
+                                ('USD/ADS', 'USD/ADS'), ('RMB/ADS', 'RMB')]:
+            with self.subTest(raw=raw, adjustment=adjustment):
+                self.context['unit'], self.amount['unit'] = raw, adjustment
+                with self.assertRaises(ValueError):
+                    self.reader.read(self.request, self.period, unit='per_share',
+                                     currency='CNY', kind='per_share')
+        self.context['unit'] = self.amount['unit'] = 'RMB/ADS'
+        with self.assertRaises(ValueError):
+            self.reader.read(self.request, self.period, unit='money', currency='CNY', kind='flow')
+
     def test_mixed_units_or_currencies_are_rejected(self):
         with self.assertRaises(ValueError):
             self.read('money')

@@ -27,9 +27,15 @@ normalize_validator = load_module('display_normalize', 'schemas/normalize/v0.2.0
 shares = load_module('display_shares', 'schemas/reading-notes/v0.1.0/share_basis.py')
 
 
-def _per_share_currency(unit):
-    match = re.fullmatch(r'([A-Za-z]{3})(?:\s*/\s*shares?|\s+per\s+share)', (unit or '').strip(), re.I)
-    return match[1].upper() if match else None
+def _per_share_unit(unit):
+    """Compare currency and denominator without rewriting the reported unit."""
+    match = re.fullmatch(r'([A-Za-z]{3})(?:\s*/\s*(shares?|ADS)|\s+per\s+share)',
+                         (unit or '').strip(), re.I)
+    if not match:
+        return None
+    currency = match[1].upper()
+    denominator = 'ADS' if (match[2] or '').upper() == 'ADS' else 'share'
+    return ('CNY' if currency == 'RMB' else currency), denominator
 
 
 def _adjustment_impact(cell, record, amount):
@@ -38,11 +44,11 @@ def _adjustment_impact(cell, record, amount):
         raise ValueError('调整币种/数量级与目标不符')
     impact = product(amount['value'], amount['scale'])
     raw_unit = record['context']['unit']
-    raw_share = _per_share_currency(raw_unit)
-    adjustment_share = _per_share_currency(amount['unit'])
+    raw_share = _per_share_unit(raw_unit)
+    adjustment_share = _per_share_unit(amount['unit'])
     if cell.unit == 'per_share' or raw_share or adjustment_share:
-        if (cell.unit != 'per_share' or not cell.currency or raw_share != cell.currency
-                or adjustment_share != cell.currency):
+        if (cell.unit != 'per_share' or not raw_share or raw_share[0] != cell.currency
+                or adjustment_share != raw_share):
             raise ValueError('每股调整与目标的币种及每股单位须一致')
         for note in cell.notes:
             if note.get('kind') == 'share_conversion':
