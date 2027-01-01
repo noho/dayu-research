@@ -14,7 +14,7 @@ from src.website.auth import AuthStore
 from src.website.data import Conflict
 from src.website.ipc import Server
 from src.website.jobs import Jobs
-from src.website.tests.helpers import example_activity, fixture
+from src.website.tests.helpers import example_activity, example_statement, fixture
 
 
 class ActivityTests(unittest.TestCase):
@@ -96,6 +96,20 @@ class ActivityTests(unittest.TestCase):
         self.assertNotIn('page', item)
         self.assertNotIn('selection', item)
 
+    def test_statements_are_selectable_even_with_an_incomplete_meeting_view(self):
+        example_statement(self.root)
+        (self.root / 'output/股东大会.md').write_text('missing JSON')
+        rows = activities(self.settings)
+        activity, statement = rows['items']
+        self.assertIn('股东大会', rows['warnings'][0])
+        self.assertEqual((statement['category'], statement['event_date']), ('公司重大声明', '2026-03-01'))
+        self.assertEqual(statement['selection']['source'], 'statements')
+        validate_selection(self.settings, [activity['selection'], statement['selection']])
+        (self.root / '1财报/Example/声明.html').write_text('revision')
+        with self.assertRaises(Conflict):
+            validate_selection(self.settings, [statement['selection']])
+        validate_selection(self.settings, [activity['selection']])
+
     def test_partial_error_and_fresh_install(self):
         (self.root / 'output/股东大会.md').write_text('missing JSON')
         value = activities(self.settings)
@@ -131,8 +145,8 @@ class ActivityTests(unittest.TestCase):
         selected = activities(self.settings)['items'][0]['selection']
         (self.root / 'output/股东大会.md').write_text('模拟跨表变化')
         with patch('src.website.activities.library.catalog',
-                   side_effect=[ValueError('跨清单变化'), {'events': []}, {'events': []}]) as read:
-            with self.assertRaisesRegex(Conflict, '两份清单正在变化'):
+                   side_effect=[ValueError('跨清单变化'), {'events': [], 'checks': {}}, {'events': [], 'checks': {}}]) as read:
+            with self.assertRaisesRegex(Conflict, '清单正在变化'):
                 validate_selection(self.settings, [selected])
             self.assertEqual([c.kwargs['event_ids'] for c in read.call_args_list],
                              [['opaque:one'], ['opaque:one'], []])

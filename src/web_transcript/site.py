@@ -34,7 +34,7 @@ SITE_DEFAULTS = {
     "ticker": "投资研究 · Research Library",
     "subtitle": "中英文逐段对照与时间戳索引。",
     "sectionLabel": "报告库 · Reports",
-    "sortNote": "按活动日期倒序",
+    "sortNote": "按活动日或声明发布日倒序",
     "backLabel": "报告库",
     "footer": "来源及定位精度见各篇说明",
     "facts": [
@@ -156,7 +156,13 @@ def parse_markdown(text):
             continue
         key, _, value = re.sub("[:：]", "：", line, count=1).partition("：")
         key, value = key.strip(), value.strip()
-        if key == "会议日期" and "date" not in data:
+        if key == "公司声明" and "date" not in data:
+            match = re.fullmatch(r"(.+?)。\s*发布日期[：:]\s*([0-9-]{10})。\s*资料[：:]\s*(.+)", value)
+            if not match:
+                raise ValueError("请按“公司声明：发布公司。发布日期：YYYY-MM-DD。资料：…”填写")
+            data["statementIssuer"], data["date"], material = match.groups()
+            data["material"] = material.removesuffix("。")
+        elif key == "会议日期" and "date" not in data:
             match = re.fullmatch(r"([0-9-]{10})(（.*?）)?[。]\s*资料[：:]\s*(.+)", value)
             if not match:
                 raise ValueError("请按“会议日期：YYYY-MM-DD。资料：…”填写")
@@ -185,6 +191,8 @@ def parse_markdown(text):
                     if audio is not None:
                         raise ValueError("每篇须明确一个播放音频")
                     audio, data["audioLabel"] = _audio_link(url), label
+                elif "statementIssuer" in data:
+                    data.setdefault("relatedLinks", []).append(dict(url=url, label=label))
                 else:
                     data["notes"].append(f"{label}：{url}" if address.scheme in {"http", "https"} else label)
         elif key == "音频" and audio is None:
@@ -198,7 +206,7 @@ def parse_markdown(text):
                 data["audioHash"] = match[1].lower()
             elif "SHA-256" in value.upper():
                 raise ValueError("音频 SHA-256 格式不符")
-        elif key in {"会议日期", "本地文档标识", "来源", "音频", "正文语言"} or line.startswith("#"):
+        elif key in {"公司声明", "会议日期", "本地文档标识", "来源", "音频", "正文语言"} or line.startswith("#"):
             raise ValueError(f"重复或非法的稿首字段：{key}")
         elif key != "原文文件":
             data["notes"].append(line)
@@ -234,6 +242,8 @@ def parse_markdown(text):
             "en": None if chinese else blocks[0].strip(),
             "cn": content.strip() if chinese else "\n".join(b.strip() for b in blocks[1:]),
         })
+    if "statementIssuer" in data and audio is not None:
+        raise ValueError("书面声明不配活动录音")
     return data, audio
 
 
@@ -311,7 +321,12 @@ def _display_title(merged):
     return title.removesuffix("（中英文对照）").strip() or title
 
 
+def _category(merged, category):
+    return "公司重大声明" if "statementIssuer" in merged else category
+
+
 def _card_html(merged, filename, category=""):
+    category = _category(merged, category)
     year, month, day = merged["date"].split("-")
     playable = merged.get("audioFile") and any(s["startSec"] is not None for s in merged["segments"])
     text = "中文原文" if merged.get("language") == "zh" else "双语文字"
@@ -349,7 +364,9 @@ def report_page(site, merged, *, category=""):
     return _fill("report.html", {
         "LANGUAGE": "中文原文" if merged.get("language") == "zh" else "中英对照",
         "CONTENTS": "时间轴" if merged.get("audioFile") else "段落目录",
-        "CATEGORY": _esc(category),
+        "CATEGORY": _esc(_category(merged, category)),
+        "RELATED": "".join(f'<span>参考 <a href="{_esc(link["url"])}" target="_blank" rel="noopener">'
+                           f'{_esc(link["label"])}</a></span>' for link in merged.get("relatedLinks", [])),
         "TITLE": _esc(merged["title"]),
         "HEADING": _esc(_display_title(merged)),
         "SITE_TICKER": _esc(site["ticker"]),

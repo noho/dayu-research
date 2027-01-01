@@ -20,7 +20,7 @@
         "ticker": {"type": "string", "description": "首页顶部胶囊文字，默认「投资研究 · Research Library」。"},
         "subtitle": {"type": "string", "description": "首页副标题。"},
         "sectionLabel": {"type": "string", "description": "报告列表区标题，默认「报告库 · Reports」。"},
-        "sortNote": {"type": "string", "description": "列表排序说明，默认「按活动日期倒序」。"},
+        "sortNote": {"type": "string", "description": "列表排序说明，默认「按活动日或声明发布日倒序」。"},
         "backLabel": {"type": "string", "description": "报告页返回链接文字，默认「报告库」。"},
         "footer": {"type": "string", "description": "首页页脚文字。"},
         "outDir": {"type": "string", "description": "站点输出目录，相对项目根目录。"},
@@ -54,7 +54,7 @@
           "assetDir": {"type": "string", "description": "本篇资源目录，相对 outDir；音频等按篇隔离避免撞名。"},
           "sourceMd": {"type": "string", "description": "已核网页底稿 Markdown，相对项目根目录。"},
           "publicEvent": {
-            "description": "本地条目与公开活动或股东大会清单的版本关联。同场已核互补阅读稿共用 event_id，每篇分别绑定底本和录音，沿用各自的 localId、篇目 id 和网址。跨清单移交沿用原身份，分类取自当前清单。仅留在配置，旧篇可缺省。",
+            "description": "本地条目与公开活动、股东大会或公司重大声明清单的版本关联。同场已核互补阅读稿共用 event_id，每篇分别绑定底本和录音，沿用各自的 localId、篇目 id 和网址。跨清单移交沿用原身份，分类取自当前清单。仅留在配置，旧篇可缺省。",
             "type": "object", "additionalProperties": false,
             "required": ["event_id", "catalog_sha256", "audio_sha256"],
             "oneOf": [

@@ -78,3 +78,19 @@ def example_activity(root):
     library = root / 'output/web/public-events'
     library.mkdir(parents=True)
     return library
+
+
+def example_statement(root):
+    from src.tasks.company_statements import catalog
+    from src.tasks.material_catalog import digest
+    text = root / '1财报/Example/声明.html'
+    text.write_text('<p>Example statement</p>')
+    material = dict(path=text.relative_to(root).as_posix(), sha256=digest(text),
+                    kind='reading', label='声明原文', preferred=True, preference_basis='官方全文',
+                    version='1', source='Example', audio_sha256=None)
+    event = dict(event_id='statement_one', company='Example', display_name='Example', ticker=None,
+                 title='示例公司声明', event_date='2026-03-01', latest_added_date='2026-03-03',
+                 source_url='https://example.org/news', source_label='Example', limitations=None,
+                 review_paths=['records/reviews/example/source.md'], materials=[material])
+    catalog.publish(dict(schema_version='1.0.0', updated_on='2026-03-03', summary_md='', notes_md='',
+                         events=[event]), 'new', root)

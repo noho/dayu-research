@@ -209,6 +209,7 @@ def install(root, config, port=8765, provider=None, agent_source=None, local_por
                 'src/web_transcript/library.py', 'src/web_transcript/site.py',
                 'src/web_transcript/templates/index.html', 'src/web_transcript/templates/report.html',
                 'src/tasks/material_catalog.py', 'src/tasks/ir_public_events/catalog.py',
+                'src/tasks/company_statements/catalog.py', 'schemas/company-statements/v1.0.0/schema.json',
                 'src/tasks/financial_reports/meeting_catalog.py', 'src/tasks/financial_reports/meetings.py',
                 'schemas/file_transactions.py', 'schemas/ir-public-events/v1.0.0/schema.json',
                 'schemas/shareholder-meetings/v0.1.0/schema.json',

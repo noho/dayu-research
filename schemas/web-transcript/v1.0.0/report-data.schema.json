@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://workbuddy.local/schemas/web-transcript/v1.0.0/report-data.schema.json",
-  "title": "电话会中英对照报告数据 v1.0.0",
+  "title": "活动与公司声明报告数据 v1.0.0",
   "description": "单篇 Markdown 的派生数据。段落沿原稿顺序，时间从录音零点起算，展示配置只影响样式及说明。",
   "type": "object",
   "required": ["title", "date", "segments", "notes"],
@@ -9,14 +9,34 @@
   "if": {"required": ["audioFile"], "properties": {"audioFile": {"minLength": 1}}},
   "then": {"required": ["audioHash"], "properties": {"audioHash": {"minLength": 64}}},
   "allOf": [{
+    "if": {"required": ["statementIssuer"]},
+    "then": {
+      "properties": {
+        "audioFile": {"const": ""},
+        "audioHash": {"const": ""},
+        "segments": {"items": {"properties": {"start": {"type": "null"}}}}
+      }
+    }
+  }, {
     "if": {"required": ["language"], "properties": {"language": {"const": "zh"}}},
     "then": {"properties": {"segments": {"items": {"properties": {"en": {"type": "null"}}}}}},
     "else": {"properties": {"segments": {"items": {"properties": {"en": {"type": "string", "pattern": "\\S"}}}}}}
   }],
   "properties": {
+    "relatedLinks": {
+      "type": "array", "description": "声明来源首链之后的外部参考资料，独立于公司正文。",
+      "items": {
+        "type": "object", "required": ["url", "label"], "additionalProperties": false,
+        "properties": {
+          "url": {"type": "string", "pattern": "^https?://[^\\s/]+"},
+          "label": {"type": "string", "pattern": "\\S"}
+        }
+      }
+    },
+    "statementIssuer": {"type": "string", "pattern": "\\S", "description": "独立书面声明的发布公司，清单选篇沿用 company。按发布日期及原件页段定位。"},
     "language": {"const": "zh", "description": "仅纯中文稿声明。省略时逐段英中配对。"},
     "title": {"type": "string", "minLength": 1, "description": "报告标题，用于页面 title 与 hero 主标题。"},
-    "date": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "报告/会议日期，ISO 日期；首页按此倒序排列。"},
+    "date": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "活动日或声明发布日，ISO 日期；首页按此倒序排列。"},
     "material": {"type": "string", "description": "资料类型，如「炉边谈话」「业绩电话会」；显示在 hero 与首页标签。"},
     "sourceLabel": {"type": "string", "description": "来源可读名称。双语稿和中文稿经核无公开入口时写明实际提供方，sourceUrl 为空字符串。"},
     "sourceUrl": {"type": "string", "description": "来源链接；为空时元信息条不生成可点击链接。"},

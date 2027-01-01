@@ -159,6 +159,11 @@ def run(page, broker, plan_path, seed, output, check):
     check('activity_reading_link_is_opaque',activity.locator('a').first.get_attribute('href').startswith('/activity-source/'))
     page.select_option('#activity-kind', label='临时股东大会')
     check('activity_type_filter', activity.count() == 0)
+    page.select_option('#activity-kind', label='公司重大声明')
+    page.fill('#search', '示例公司声明')
+    check('statement_selection', activity.count() == 1 and '2026-03-01' in activity.inner_text()
+          and activity.locator('input[type=checkbox]').is_enabled())
+    page.fill('#search', '')
     page.select_option('#activity-kind', label='公开活动')
     page.select_option('#filter', label='缺篇')
     page.get_by_role('button',name='选择当前缺篇').click()
@@ -239,8 +244,9 @@ def main():
         reference.parent.mkdir(parents=True)
         reference.write_text('# 合成来源')
         before = hashlib.sha256(plan.read_bytes()).hexdigest()
-        from src.website.tests.helpers import example_activity
+        from src.website.tests.helpers import example_activity, example_statement
         example_activity(settings.root)
+        example_statement(settings.root)
         settings.data['execution']['provider']='synthetic'
         broker = Broker(settings)
         auth = AuthStore.initialize(settings.root / 'auth/auth.sqlite3', 'SYNTHETIC-ONLY')

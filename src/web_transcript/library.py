@@ -79,6 +79,8 @@ def _match(reports, previous, path, data):
         old = previous[rep["id"]]
         if _identity(old) != key or old["date"] != data["date"]:
             raise ValueError("稿件路径、标识或活动日期与旧篇冲突")
+        if old.get("statementIssuer") != data.get("statementIssuer"):
+            raise ValueError("不能将活动和公司声明互换或更换发布公司")
         if rep.get("sourceMd"):
             if Path(rep["sourceMd"]).parts[:2] != Path(path).parts[:2]:
                 raise ValueError("相同文档标识指向不同公司目录")
@@ -230,7 +232,7 @@ def _snapshot(cfg, *, root=None):
 def catalog(event_ids=None, *, source="public", root=None):
     """Read a business root using this module's schemas, without staging a site.
 
-    source is public, meetings or all. For all, checks are keyed by source.
+    source is public, meetings, statements or all. For all, checks are keyed by source.
     Each local row includes source, category, catalog_sha256, status and candidates.
     For confirmed complementary readings each candidate has its own title,
     reading_sha256 and status. A changed set needs per-page review.
@@ -255,6 +257,8 @@ def build(sources, *, local_id=None, source="public", event_id=None, catalog_sha
     """Fix the comparison baseline before preparing the candidate. No lock during review."""
     if continuous_audio and not event_id:
         raise ValueError("调整站内播放时间轴须绑定清单活动及原录音")
+    if complementary and source == "statements":
+        raise ValueError("公司声明只按首选全文制页，修订沿用原网址")
     if complementary and not reading_sha256:
         raise ValueError("互补稿须指定清单阅读稿版本")
     if local_id is not None and len(sources) != 1:
@@ -288,7 +292,7 @@ def build(sources, *, local_id=None, source="public", event_id=None, catalog_sha
         elif bound:
             if reading_sha256 and reading_sha256 in editions:
                 matches = [r for r in bound if r["publicEvent"].get("reading_sha256") == reading_sha256]
-            elif local_id is None and (len(bound) > 1 or len(readings) > 1):
+            elif local_id is None and (len(bound) > 1 or (len(readings) > 1 and source != "statements")):
                 raise ValueError("同场多稿，修订请指定原篇 --local-id，已核互补稿另篇用 --complementary")
             if local_id is None:
                 if len(matches) != 1:
@@ -359,7 +363,7 @@ def _preview(cfg, data_by_id, selected, before, owners, inputs, config_hash, con
     if any(d.get("language") == "zh" for d in data_by_id.values()):
         if settings["title"] in ("活动双语报告库", "公司活动双语报告库"):
             settings["title"] = "公司活动报告库"
-        settings["subtitle"] = cfg["site"].get("subtitle", "按场次阅读原文或双语对照，有录音时可逐段回听。")
+        settings["subtitle"] = cfg["site"].get("subtitle", "阅读原文或双语对照，有录音时可逐段回听。")
         if "facts" not in cfg["site"]:
             settings["facts"] = [settings["facts"][0], {"k": "格式", "v": "双语 / 中文"}]
     elif settings["title"] == "活动双语报告库":

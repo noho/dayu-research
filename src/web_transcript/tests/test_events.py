@@ -10,6 +10,7 @@ import wave
 
 from bs4 import BeautifulSoup
 
+from src.tasks.company_statements import catalog as statements
 from src.tasks.financial_reports import meeting_catalog as meetings
 from src.tasks.ir_public_events import catalog
 from src.web_transcript import events, library, site
@@ -113,6 +114,76 @@ class EventTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "首页"):
             library.catalog(root=other, source="all")
         self.assertEqual(library.ROOT, self.root)
+
+    def test_independent_chinese_statement_is_not_a_same_day_event(self):
+        self.src.write_text("# Example\n公司声明：Example。发布日期：2026-03-02。资料：澄清公告。\n"
+                            "正文语言：中文\n来源：[官方](https://example.org/a)\n"
+                            "## 全文\n### 未定位 第 1 页\n\n本公司声明。\n")
+        library.apply(library.build([self.src]))
+        rep, = json.loads(self.cfg.read_bytes())["reports"]
+        self.assertNotIn("publicEvent", rep)
+        self.assertEqual(self.row()["status"], "缺篇")
+        page = BeautifulSoup((self.out / rep["html"]).read_text(), "html.parser")
+        self.assertEqual(page.body["data-category"], "公司重大声明")
+        self.assertIsNone(json.loads(page.select_one("#payload").string)["segments"][0]["en"])
+
+    def test_statement_binding_uses_publication_date_and_preferred_full_text(self):
+        self.meeting()
+        raw = self.src.with_name("声明.pdf")
+        raw.write_bytes(b"original")
+        text = dict(self.item(raw, "reading"), version="1", source="Example", audio_sha256=None)
+        entry = dict(self.event, event_id="statement_one", title="Statement", materials=[text],
+                     source_label="Example", source_url="https://example.org/a")
+        data = dict(schema_version="1.0.0", updated_on="2026-03-03", summary_md="", notes_md="", events=[entry])
+
+        def publish(base):
+            statements.publish(data, base, self.root)
+            row, = library.catalog(source="statements")["events"]
+            return dict(source=row["source"], event_id=row["event_id"], reading_sha256=row["reading_sha256"],
+                        catalog_sha256=row["catalog_sha256"])
+
+        args = publish("new")
+        row = library.catalog(source="all")["events"][-1]
+        self.assertEqual((row["category"], row["status"]), ("公司重大声明", "缺篇"))
+        with self.assertRaisesRegex(ValueError, "声明"):
+            library.build([self.src], **args)
+        draft = self.src.with_name("声明-中英文对照.md")
+        valid = ("# Example\n公司声明：Example。发布日期：2026-03-02。资料：声明全文。\n"
+                 "来源：[官方](https://example.org/a) · [参考](https://example.org/doc)\n"
+                 "## 全文\n### 未定位 第 1 页 · §1\n\nHello\n\n你好。\n")
+        for bad in (valid.replace("Example。", "Other。"), valid.replace("03-02", "03-03"),
+                    valid.replace("未定位", "00:00-00:01"), valid.replace("/a)", "/b)"),
+                    valid.replace("## 全文", "音频：[录音](a.mp3)\n## 全文")):
+            draft.write_text(bad)
+            with self.assertRaises(ValueError):
+                library.build([draft], **args)
+        draft.write_text(valid)
+        with self.assertRaisesRegex(ValueError, "声明"):
+            library.build([draft], **self.args)
+        library.apply(library.build([draft], **args))
+        rep, = json.loads(self.cfg.read_bytes())["reports"]
+        self.assertEqual(library.catalog(source="statements")["events"][0]["status"], "同版")
+        self.assertEqual(self.row()["status"], "缺篇")
+        page = BeautifulSoup((self.out / rep["html"]).read_text(), "html.parser")
+        self.assertEqual(page.body["data-category"], "公司重大声明")
+        self.assertEqual(page.select_one('.metabar a[href]')["href"], "https://example.org/doc")
+        prior = raw.with_name("首版.pdf")
+        raw.rename(prior)
+        first = dict(text, path=prior.relative_to(self.root).as_posix(), preferred=False)
+        entry["materials"].append(first)
+        raw.write_bytes(b"revised")
+        text["sha256"] = catalog.digest(raw)
+        current = publish(args["catalog_sha256"])
+        self.assertEqual(library.catalog(source="statements")["events"][0]["status"], "旧版")
+        with self.assertRaisesRegex(ValueError, "版本"):
+            library.build([draft], **args)
+        with self.assertRaisesRegex(ValueError, "首选全文"):
+            library.build([draft], **dict(current, reading_sha256=first["sha256"]))
+        with self.assertRaisesRegex(ValueError, "首选全文"):
+            library.build([draft], **current, complementary=True)
+        draft.write_text(valid.replace("Hello", "Revised").replace("你好", "已修订"))
+        library.apply(library.build([draft], **current))
+        self.assertEqual(library.catalog(source="statements")["events"][0]["candidates"][0]["html"], rep["html"])
 
     def test_complementary_readings_keep_separate_reviewed_pages(self):
         raw = self.raw.with_name("问答.md")
@@ -370,7 +441,7 @@ class EventTests(unittest.TestCase):
         self.assertEqual(page.select_one("#backLink")["href"], "index.html")
         self.assertEqual(home.select_one(".item .category").get_text(), "临时股东大会")
         self.assertEqual([t["href"] for t in home.select(".categories a")],
-                         ["#all", "#events", "#agm", "#egm"])
+                         ["#all", "#events", "#statements", "#agm", "#egm"])
 
     def test_new_catalog_and_index_are_independent_of_archived_site(self):
         old = self.root / "output/web/dayu-research-site"

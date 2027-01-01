@@ -1,8 +1,8 @@
 {% extends 'base.html' %}{% block body_class %}workspace-page{% endblock %}{% block body %}
 <div class="shell"><aside><span class="eyebrow">研究工作台</span><nav><button data-page="stocks" aria-current="page">股票列表</button><button data-page="news">自选股新闻</button><button data-page="reports">研究报告</button><button data-page="plan">财报日历</button><button data-page="activities">公司活动</button><button data-page="jobs">执行记录</button><button data-page="tasks">调度任务</button></nav></aside>
 <main tabindex="0" aria-label="工作区"><div class="heading"><div><h1 id="page-title">股票列表</h1><p class="muted" id="page-note">新登记公司自动纳入自选股新闻和公开活动资料收集。启停不影响财报下载。</p></div><div class="actions"><button id="run-open">执行协议</button><button id="add" class="primary" hidden>新增任务</button><button id="refresh">刷新</button></div></div><div class="toolbar"><div class="search"><input type="search" id="search" placeholder="搜索公司、证券或事项" aria-label="搜索"></div><select id="filter" aria-label="状态筛选"><option value="">全部状态</option></select>
-<select id="activity-kind" aria-label="活动类型" hidden><option value="">全部类型</option><option>公开活动</option><option>年度股东大会</option><option>临时股东大会</option></select>
-<select id="activity-date" aria-label="日期排序" hidden><option value="event_date">按活动日期</option><option value="latest_added_date">按资料新增日</option></select>
+<select id="activity-kind" aria-label="活动类型" hidden><option value="">全部类型</option><option>公开活动</option><option>公司重大声明</option><option>年度股东大会</option><option>临时股东大会</option></select>
+<select id="activity-date" aria-label="日期排序" hidden><option value="event_date">按活动日或声明发布日</option><option value="latest_added_date">按资料新增日</option></select>
 </div><section id="content" aria-live="polite"></section></main></div>
 
 {% set protocol_guides = {

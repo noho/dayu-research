@@ -1,12 +1,13 @@
-"""Match verified activity and shareholder meeting catalogs to local reports."""
+"""Match verified catalogs to local reports."""
 from pathlib import Path
 import re
 
+from src.tasks.company_statements import catalog as statements
 from src.tasks.financial_reports import meeting_catalog
 from src.tasks.ir_public_events import catalog as public_catalog
 from src.tasks.material_catalog import digest
 
-CATALOGS = {"public": public_catalog, "meetings": meeting_catalog}
+CATALOGS = {"public": public_catalog, "meetings": meeting_catalog, "statements": statements}
 CATALOG_FILES = {path for c in CATALOGS.values() for path in (c.CATALOG, c.VIEW)}
 
 
@@ -16,22 +17,38 @@ def files(source, checks):
             catalog.VIEW.as_posix(): checks["markdown_sha256"]}
 
 
+def available(root):
+    # One file of a pair still counts, so an incomplete publication is reported.
+    return [key for key, module in CATALOGS.items()
+            if any((root / name).exists() for name in (module.CATALOG, module.VIEW))]
+
+
+def verify_snapshot(root, checks):
+    # A transfer between locked reads can otherwise hide or duplicate a row.
+    for key in list(checks)[:-1]:
+        for path, sha in files(key, checks[key]).items():
+            if digest(root / path) != sha:
+                raise ValueError("跨清单读取期间版本变化，请重新核对")
+
+
 def select(root, event_ids=None, *, source="public"):
     """Keep each edition's own hashes. An event ID survives a transfer."""
     if source != "all" and source not in CATALOGS:
         raise ValueError(f"未知清单 {source}")
     checks, entries = {}, {}
-    sources = CATALOGS if source == "all" else (source,)
+    sources = available(root) if source == "all" else (source,)
+    if not sources:
+        raise FileNotFoundError("累计清单缺失")
     for key in sources:
         data, checks[key] = CATALOGS[key].read_catalog(root, event_ids=event_ids)
         for event in data["events"]:
-            entries[event["event_id"]] = dict(event, source=key, category=event.get("meeting_kind", "公开活动"),
+            category = "公司重大声明" if key == "statements" else event.get("meeting_kind", "公开活动")
+            entries[event["event_id"]] = dict(event, source=key, category=category,
                                               catalog_sha256=checks[key]["json_sha256"])
     if source == "all":
-        # A transfer between the two locked reads can otherwise hide a row.
-        for path, sha in files("public", checks["public"]).items():
-            if digest(root / path) != sha:
-                raise ValueError("跨清单读取期间版本变化，请重新核对")
+        if sources != available(root):
+            raise ValueError("跨清单读取期间新增或移除清单，请重新核对")
+        verify_snapshot(root, checks)
     if event_ids is None:
         event_ids = entries.keys()
     unknown = set(event_ids) - entries.keys()
@@ -79,6 +96,8 @@ def candidates(event, reports, previous):
             continue
         page = previous[rep["id"]]
         src = Path(rep.get("sourceMd", ""))
+        if ("statementIssuer" in page) != (event.get("source") == "statements"):
+            continue
         if src in paths or Path(rep.get("audio", "")) in paths or page.get("audioHash") in audio:
             direct.append(rep)
         elif page["date"] == event["event_date"]:
@@ -96,6 +115,12 @@ def candidates(event, reports, previous):
 
 
 def bind(event, checks, text, rep, data, inputs):
+    if event["source"] == "statements":
+        if (data.get("statementIssuer") != event["company"] or text["preferred"] is not True
+                or data["sourceUrl"] != event["source_url"]):
+            raise ValueError("请核对声明发布公司、首选全文和官方入口")
+    elif "statementIssuer" in data:
+        raise ValueError("公司声明不能关联到活动或股东大会")
     chinese = data.get("language") == "zh"
     if text["kind"] == "attachment" and not chinese:
         raise ValueError("仅允许已核中文原文绑定附件")
@@ -118,9 +143,13 @@ def bind(event, checks, text, rep, data, inputs):
 def _edition(event, rep, page, text, digest):
     """Check the version of one bound page, not the whole event."""
     old = rep["publicEvent"]
+    if event.get("source") == "statements" and page.get("statementIssuer") != event["company"]:
+        return dict(status="待核", reason="声明发布公司与关联不一致")
     if (page["date"] != event["event_date"]
             or (page.get("audioHash") or None) != old.get("playback_sha256", old["audio_sha256"])):
         return dict(status="待核", reason="旧篇日期或录音与关联不一致")
+    if event.get("source") == "statements" and page.get("sourceUrl") != event["source_url"]:
+        return dict(status="旧版")
     if (not text or old.get(text["kind"] + "_sha256") != text["sha256"]
             or old["audio_sha256"] != text.get("audio_sha256")):
         return dict(status="旧版")

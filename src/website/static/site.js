@@ -29,7 +29,7 @@ if ($('#content')) {
   let runDrafts={}, runProtocol=null, runCompany=null;
   let runningTask=null;
   const names={activities:'公司活动',stocks:'股票列表',news:'自选股新闻',reports:'研究报告',plan:'财报日历',jobs:'执行记录',tasks:'调度任务',transcript:'电话会跨季度脉络'};
-  const notes={activities:'活动日期按举办地，资料新增日按北京时间。选择缺篇或旧版制作本地网页。',stocks:'新登记公司自动纳入自选股新闻和公开活动资料收集。启停不影响财报下载。',news:'按信息截止日期分组，无法识别时按批次日期归档。列表时间为北京时间。',reports:'阅读业绩摘要、公司定性分析和估值报告。',plan:'按公司和实际财务期间汇总，日期采用官方公布的当地日期。可展开查看业绩公告或发布活动的依据。',jobs:'关闭网页不会取消任务。“运行结束”只表示执行进程已结束，交付结果和缺口请查看详情。',tasks:'由原调度 Agent 处理请求。维护是否生效、手动请求是否受理，请查看“执行记录”。',transcript:'按观察区间查看管理层的说法、行动与结果。如有季度总结，可从报告正文链接打开。'};
+  const notes={activities:'活动日按举办地，声明按公司当地发布日，资料新增日按北京时间。选择缺篇或旧版制作本地网页。',stocks:'新登记公司自动纳入自选股新闻和公开活动资料收集。启停不影响财报下载。',news:'按信息截止日期分组，无法识别时按批次日期归档。列表时间为北京时间。',reports:'阅读业绩摘要、公司定性分析和估值报告。',plan:'按公司和实际财务期间汇总，日期采用官方公布的当地日期。可展开查看业绩公告或发布活动的依据。',jobs:'关闭网页不会取消任务。“运行结束”只表示执行进程已结束，交付结果和缺口请查看详情。',tasks:'由原调度 Agent 处理请求。维护是否生效、手动请求是否受理，请查看“执行记录”。',transcript:'按观察区间查看管理层的说法、行动与结果。如有季度总结，可从报告正文链接打开。'};
   const states={queued:'等待执行',running:'执行中',finished:'运行结束',failed:'失败',interrupted:'已中断，需核对',interrupted_checked:'中断已核对',dispatching:'正在投递',submitted:'已投递，待回执',unknown:'结果未核清',applied:'已生效',needs_input:'待补充'};
   function jobState(job) {
     if(job.payload.action==='schedule'){
@@ -151,7 +151,7 @@ if ($('#content')) {
       clear.hidden=!chosen.size;
     }
     const missing=rows.filter(r=>r.status==='缺篇');
-    bar.append(el('span',rows.length+' 场 · 缺篇 '+missing.length+' 场','muted'));
+    bar.append(el('span',rows.length+' 项 · 缺篇 '+missing.length+' 项','muted'));
     if($('#run-form option[value="activity"]')){
       if(missing.length)bar.append(button('选择当前缺篇',()=>{chosen.clear();for(const r of missing)chosen.add(r);show();}));
       bar.append(clear,start);
@@ -160,7 +160,7 @@ if ($('#content')) {
     if(data.some(r=>r.page||r.pages?.length))bar.append(activityLink('活动报告库 ↗','/public-events/index.html'));
     content.append(bar);
     if(!rows.length){content.append(el('p','没有匹配的活动。','empty'));return;}
-    content.append(table(['公司 / 活动日期','场次 / 资料','活动网页'],rows.map(r=>{
+    content.append(table(['公司 / 日期','活动或声明 / 资料','网页'],rows.map(r=>{
       const company=el('div'), label=el('label',undefined,'activity-company');
       const canMake=r.selection && $('#run-form option[value="activity"]');
       if(canMake){
@@ -330,10 +330,10 @@ if ($('#content')) {
     fields.prompt.value = parent ? '继续原任务。补充说明：\n' : initialRunPrompt(company);
     showRunInputHelp(fields);
     if(activities){
-      $('#run-title').textContent='制作活动网页 · '+activities.length+' 场';
+      $('#run-title').textContent='制作网页 · '+activities.length+' 项';
       for(const row of activities)list.append(el('li',activityLabel(row)));
       fields.prompt.placeholder='可补充资料要求或范围限制（选填）';
-      $('#run-input-note').textContent='仅处理以上场次，制作本地网页，中文原文直接保留，英文逐段翻译。对外发布需另行授权。';
+      $('#run-input-note').textContent='仅处理以上条目，制作本地网页，中文原文直接保留，英文逐段翻译。对外发布需另行授权。';
     }
     $('#run-dialog').showModal();
   }
@@ -348,7 +348,7 @@ if ($('#content')) {
   $('#run-form').addEventListener('submit',guard(async e=>{e.preventDefault();const f=e.target.elements;const payload={id:requestId,action:'execute',protocol:f.protocol.value,prompt:f.prompt.value};if(parentId)payload.parent_id=parentId;
     if(runActivities){
       payload.activities=runActivities.map(row=>row.selection);
-      if(!payload.prompt.trim())payload.prompt='为所选场次制作本地网页，中文原文直接保留，英文逐段翻译。';
+      if(!payload.prompt.trim())payload.prompt='为所选条目制作本地网页，中文原文直接保留，英文逐段翻译。';
     }
     const submit=e.target.querySelector('button.primary');
     submit.disabled=true;

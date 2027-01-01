@@ -49,6 +49,7 @@ html { scroll-padding-top: 84px }
 .ts:hover { background: var(--accent); color: var(--onaccent) }
 .ts .play { font-size: 10px; margin-right: 6px }
 .timestamp { color: var(--ink2); background: var(--bg) }
+[data-category="公司重大声明"] :is(.timestamp,.time) { display: none }
 .role { color: var(--amber); font-weight: 600 }
 .spkname { color: var(--ink2); flex: 1 1 200px }
 .copy { margin-left: auto; background: transparent; border: 0; color: var(--muted); padding: 6px }
@@ -131,7 +132,7 @@ body.only-en .en-block { margin: 0 }
 <div class="metabar"><div class="wrap">
   <span id="fMaterial"></span>
   <span>来源 <a id="srcLink" target="_blank" rel="noopener"></a></span>
-  <span id="audioNote"></span>
+  __RELATED__<span id="audioNote"></span>
 </div></div>
 
 <div class="controls"><div class="wrap">
@@ -140,7 +141,7 @@ body.only-en .en-block { margin: 0 }
     <button data-mode="only-cn" aria-pressed="false">中文</button>
     <button data-mode="only-en" aria-pressed="false">EN</button>
   </div>
-  <label class="search"><input type="search" id="q" aria-label="搜索发言人或关键词" placeholder="搜索发言人或关键词"></label>
+  <label class="search"><input type="search" id="q" aria-label="搜索段落或关键词" placeholder="搜索段落或关键词"></label>
   <button class="ctlbtn" id="expandBtn">收起英文</button>
   <span class="count" id="count" role="status"></span>
 </div></div>
