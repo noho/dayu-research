@@ -51,7 +51,7 @@ from src.tasks.financial_reports.meeting_catalog import transfer
 checks = transfer("records/reviews/<任务ID>/transfer.json")
 ```
 
-入口依次锁公开活动、股东大会的 Markdown 和 JSON，按双基线只移交该场，完整核验两表。写入前在 `records/disclosure/股东大会清单移交.json` 记录在途依据和四个文件切换前后的哈希，全部读回后解除占用。在途时两表普通读写暂停。中断后核原授权与记录，用同一份依据再次调用，只补齐未切换文件。版本冲突先查明，禁止删除在途记录或改用普通发布绕过。已完成时仅核对两表。将返回的 `decision`、`public`、`meetings` 核验结果关联到本次任务依据，保留旧回执，不重发通知。
+入口依次锁公开活动、股东大会的 Markdown 和 JSON，按双基线只移交该场，完整核验两表。写入前在 `records/disclosure/股东大会清单移交.json` 记录在途依据和四个文件切换前后的哈希，全部读回后解除占用。在途时暂停公开活动、股东大会和公司重大声明清单的普通读写。中断后核原授权与记录，用同一份依据再次调用，只补齐未切换文件。版本冲突先查明，禁止删除在途记录或改用普通发布绕过。已完成时仅核对两表。将返回的 `decision`、`public`、`meetings` 核验结果关联到本次任务依据，保留旧回执，不重发通知。
 
 ### 财报披露计划选择
 

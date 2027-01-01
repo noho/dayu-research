@@ -1,6 +1,6 @@
 """Shared checks and locked publication of material catalogs and their Markdown views."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import date
 import hashlib
@@ -15,6 +15,10 @@ from markdown_it import MarkdownIt
 from schemas.file_transactions import locked, write_bytes, write_json
 
 ROOT = Path(__file__).resolve().parents[2]
+PUBLIC_CATALOG = Path('output/公司公开活动资料.json')
+MEETING_CATALOG = Path('output/股东大会.json')
+STATEMENT_CATALOG = Path('output/公司重大声明.json')
+CATALOGS = (PUBLIC_CATALOG, MEETING_CATALOG, STATEMENT_CATALOG)
 MEETING_TRACKING = Path('records/disclosure/股东大会到期下载跟进.json')
 TRANSFER = Path('records/disclosure/股东大会清单移交.json')
 
@@ -99,12 +103,11 @@ def _check_files(root, event):
 @dataclass(frozen=True)
 class Catalog:
     path: Path
-    peer: Path
     schema: Path
     table: str
     unit: str
-    load_events: Callable
     check_event: Callable
+    load_events: Callable | None = None
 
     @property
     def view(self):
@@ -116,7 +119,7 @@ class Catalog:
         events = data['events']
         companies = len({e['company'] for e in events})
         both = events and all({'reading', 'audio'} <= {m['kind'] for m in e['materials']} for e in events)
-        total = f"{companies} 家公司，{len(events)} 场{self.unit}" + ('，均有阅读稿和录音' if both else '')
+        total = f"{companies} 家公司，{len(events)} {self.unit}" + ('，均有阅读稿和录音' if both else '')
         header = f"更新至 **{_day(updated, None)}**　·　{total}"
         lines = [self.table]
         for event in events:
@@ -152,7 +155,7 @@ class Catalog:
         for event in data['events']:
             key = event['event_id']
             if key in seen:
-                raise ValueError(f'活动 ID 重复 {key}')
+                raise ValueError(f'清单 ID 重复 {key}')
             seen.add(key)
             added = event['latest_added_date'] or ''
             if added > last:
@@ -161,7 +164,7 @@ class Catalog:
         view = self.render(data)
         # Verify the complete pair, but follow only the selected rows' references.
         data = _selected(data, event_ids)
-        tracked = self.load_events(root) if event_ids is None or data['events'] else {}
+        tracked = self.load_events(root) if self.load_events and (event_ids is None or data['events']) else {}
         for event in data['events']:
             _check_files(root, event)
             self.check_event(root, event, tracked.get(event['event_id']), existing_ids)
@@ -172,17 +175,26 @@ class Catalog:
         return view, len(targets)
 
     def _check_ids(self, root, data, *, full=True):
-        peer = root / self.peer
-        ids = [e['event_id'] for e in data['events']]
-        if peer.exists():
-            ids.extend(e['event_id'] for e in json.loads(peer.read_bytes())['events'])
-        if len(ids) != len(set(ids)):
-            raise ValueError('两份清单场次 ID 冲突')
+        ids = {}
+        for name in CATALOGS:
+            if name == self.path:
+                rows = data['events']
+            elif (root / name).exists():
+                rows = json.loads((root / name).read_bytes())['events']
+            else:
+                continue
+            for row in rows:
+                key = row['event_id']
+                if key in ids:
+                    raise ValueError(f'清单 ID 冲突 {key}')
+                ids[key] = name
         # Resolve only the explicit cross-catalog links, never infer identity
         # from similar titles. Do not follow other events' material paths.
+        if not full or self.path == STATEMENT_CATALOG:
+            return
+        keys = {key for key, name in ids.items() if name != STATEMENT_CATALOG}
         tracking = root / MEETING_TRACKING
-        if full and len(ids) > 1 and tracking.exists():
-            keys = set(ids)
+        if len(keys) > 1 and tracking.exists():
             for key, row in json.loads(tracking.read_bytes())['events'].items():
                 alias = row.get('ir_event_id')
                 if alias and alias != key and key in keys and alias in keys:
@@ -203,13 +215,23 @@ class Catalog:
             checks['verified_event_ids'] = [e['event_id'] for e in events]
         return data, checks
 
+    @contextmanager
+    def _locked_pair(self, root):
+        # Same first lock as the public-to-meeting transfer, including for ID reads.
+        with ExitStack() as locks:
+            if self.path != PUBLIC_CATALOG:
+                locks.enter_context(locked(root / PUBLIC_CATALOG.with_suffix('.md')))
+            view = locks.enter_context(locked(root / self.view))
+            catalog = locks.enter_context(locked(root / self.path))
+            _check_transfer(root)
+            yield view, catalog
+
     def read_catalog(self, root=ROOT, *, event_ids=None):
         """Read a consistent pair. A scoped read returns only matching rows in this catalog."""
         root = Path(root).resolve()
         if not (root / self.path).is_file() or not (root / self.view).is_file():
             raise FileNotFoundError('累计清单缺失')
-        with locked(root / self.view) as view, locked(root / self.path) as catalog:
-            _check_transfer(root)
+        with self._locked_pair(root) as (view, catalog):
             if event_ids is not None:
                 if isinstance(event_ids, str):
                     raise ValueError('场次 ID 请逐项传入列表')
@@ -219,13 +241,7 @@ class Catalog:
     def publish(self, data, base_sha256, root=ROOT):
         """Compare and swap a complete reviewed snapshot, preserving the legacy view lock."""
         root = Path(root).resolve()
-        # Both writers serialize the ID check on the same existing view lock.
-        with ExitStack() as locks:
-            if self.peer < self.path:
-                locks.enter_context(locked(root / self.peer.with_suffix('.md')))
-            view = locks.enter_context(locked(root / self.view))
-            catalog = locks.enter_context(locked(root / self.path))
-            _check_transfer(root)
+        with self._locked_pair(root) as (view, catalog):
             base = catalog if catalog.exists() else view
             if base_sha256 != (digest(base) if base.exists() else 'new'):
                 raise ValueError('清单版本已变化，请重读并合并')

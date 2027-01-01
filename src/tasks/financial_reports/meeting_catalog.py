@@ -8,11 +8,11 @@ from src.research_tools.artifacts import sha256_bytes, strict_json_loads
 from src.tasks.company_scope import encoded
 from src.tasks.financial_reports import meetings
 from src.tasks.ir_public_events import catalog as public
-from src.tasks.material_catalog import ROOT, TRANSFER, Catalog, _local, digest
+from src.tasks.material_catalog import MEETING_CATALOG, ROOT, TRANSFER, Catalog, _local, digest
 
 SCHEMA = ROOT / 'schemas/shareholder-meeting-catalog/v1.0.0/schema.json'
 FOLLOWUP = meetings.FOLLOWUP.relative_to(ROOT)
-CATALOG = Path('output/股东大会.json')
+CATALOG = MEETING_CATALOG
 TABLE = """## 会议资料
 
 按资料最近新增日（北京时间）倒序排列。召开日采用会议当地日期。
@@ -59,7 +59,7 @@ def _check_event(root, event, tracked, existing_ids):
         raise ValueError(f'归档目录与会议日期或性质不符 {key}')
 
 
-_catalog = Catalog(CATALOG, Path('output/公司公开活动资料.json'), SCHEMA, TABLE, '股东大会', _load_events, _check_event)
+_catalog = Catalog(CATALOG, SCHEMA, TABLE, '场股东大会', _check_event, _load_events)
 VIEW = _catalog.view
 render = _catalog.render
 validate = _catalog.validate

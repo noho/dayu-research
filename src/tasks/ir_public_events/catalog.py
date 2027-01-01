@@ -2,11 +2,11 @@
 import json
 from pathlib import Path
 
-from src.tasks.material_catalog import ROOT, Catalog, digest
+from src.tasks.material_catalog import PUBLIC_CATALOG, ROOT, Catalog, digest
 
 SCHEMA = ROOT / 'schemas/ir-public-events/v1.0.0/schema.json'
 FOLLOWUP = Path('records/disclosure/公司公开活动资料跟进.json')
-CATALOG = Path('output/公司公开活动资料.json')
+CATALOG = PUBLIC_CATALOG
 TABLE = """## 发言与录音
 
 按最近新增资料的北京时间倒序排列。活动日期按主办方口径。复用、迁址和单纯转码不计为新增。
@@ -46,7 +46,7 @@ def _check_event(root, event, tracked, existing_ids):
             raise ValueError(f'跟进记录未关联同场稿件或录音版本 {key}')
 
 
-_catalog = Catalog(CATALOG, Path('output/股东大会.json'), SCHEMA, TABLE, '活动', _load_events, _check_event)
+_catalog = Catalog(CATALOG, SCHEMA, TABLE, '场活动', _check_event, _load_events)
 VIEW = _catalog.view
 render = _catalog.render
 validate = _catalog.validate
